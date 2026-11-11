@@ -1,15 +1,44 @@
+import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 
 const ts = require('typescript');
 const getTSDefinition = require('../src/getTSDefinition');
 const map = require('./db');
-const { resolve } = require('path');
 
 const tableConfigs = Object.keys(map)
 	.filter(name => map[name] && map[name]._dbName)
 	.map(name => ({ name, table: map[name] }));
 
 describe('generated TypeScript definition', () => {
+	test.each([false, true])('emits valid local transaction declarations (namespace: %s)', isNamespace => {
+		const source = getTSDefinition(tableConfigs, { isNamespace });
+		const errors = compile(source, `generated-local-${isNamespace}.d.ts`)
+			.filter(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error)
+			.map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
+		expect(errors).toEqual([]);
+		expect(source).toContain('advisoryLock(key: string): Promise<void>');
+	});
+	test('types advisory locks and sync context together in local transactions', () => {
+		const source = `
+import type { RdbClient } from './generated-transaction';
+declare const db: RdbClient;
+db.transaction(async (tx, ctx) => {
+	ctx.context.operation = 'update-order';
+	await tx.advisoryLock('order:1');
+	await tx.order.getById.plain(1);
+	// @ts-expect-error Lock keys must be strings.
+	await tx.advisoryLock(1);
+});
+// @ts-expect-error Locks are available only inside a transaction.
+db.advisoryLock('order:1');
+`;
+		const errors = compile(source, 'transaction-usage.ts', {
+			'generated-transaction.d.ts': getTSDefinition(tableConfigs)
+		})
+			.filter(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error)
+			.map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
+		expect(errors).toEqual([]);
+	});
 	test.each([false, true])('emits valid ad-hoc relation declarations (namespace: %s)', isNamespace => {
 		const source = getTSDefinition(tableConfigs, { isNamespace, isHttp: true });
 		const diagnostics = compile(source, `generated-${isNamespace}.d.ts`);

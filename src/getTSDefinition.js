@@ -528,10 +528,10 @@ declare namespace r {${getTables(isHttp)}
 	function and(filter: RawFilter | RawFilter[], ...filters: RawFilter[]): Filter;
 	function or(filter: RawFilter | RawFilter[], ...filters: RawFilter[]): Filter;
 	function not(): Filter;
-	function transaction(fn: (transaction: RdbClient, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
+	function transaction(fn: (transaction: RdbTransaction, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
 	function query(filter: RawFilter | string): Promise<unknown[]>;
 	function query<T>(filter: RawFilter | string): Promise<T[]>;
-	function transaction(fn: (transaction: RdbClient, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
+	function transaction(fn: (transaction: RdbTransaction, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
 	const filter: Filter;
 	function express(): Express;
 	function express(config: ExpressConfig): Express;
@@ -559,6 +559,12 @@ function getRdbClientTs(tables, isHttp) {
 	return `
 export interface RdbClient  {${getTables(isHttp)}
 }
+${isHttp ? '' : `
+export interface RdbTransaction extends RdbClient {
+	/** Held until transaction end. SQLite reserves write access to the entire main database. */
+	advisoryLock(key: string): Promise<void>;
+}
+`}
 
 export interface RdbConfig {
 	db?: Pool | (() => Pool);
@@ -694,7 +700,6 @@ export interface HonoTables {${getHonoTables()}
 	and(filter: RawFilter | RawFilter[], ...filters: RawFilter[]): Filter;
 	or(filter: RawFilter | RawFilter[], ...filters: RawFilter[]): Filter;
 	not(): Filter;
-	transaction(fn: (transaction: RdbClient, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
 	filter: Filter;
     createPatch(original: any[], modified: any[]): JsonPatch;
     createPatch(original: any, modified: any): JsonPatch;`;
@@ -706,7 +711,7 @@ export interface HonoTables {${getHonoTables()}
 	not(): Filter;
 	query(filter: RawFilter | string): Promise<unknown[]>;
 	query<T>(filter: RawFilter | string): Promise<T[]>;
-	transaction(fn: (transaction: RdbClient, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
+	transaction(fn: (transaction: RdbTransaction, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
 	filter: Filter;
 	createPatch(original: any[], modified: any[]): JsonPatch;
 	createPatch(original: any, modified: any): JsonPatch;

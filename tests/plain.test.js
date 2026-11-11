@@ -153,8 +153,9 @@ test('plain reads skip reactive wrapping and leave tracked reads functional', as
 	await reactiveDb.project.getOne.plain();
 	await reactiveDb.project.getById.plain(1);
 	expect(wrapped).toBe(0);
-	const tracked = await reactiveDb.project.getById(1);
+	await reactiveDb.project.getMany({ where: x => x.id.eq(1) });
 	expect(wrapped).toBe(1);
+	const tracked = await reactiveDb.project.getById(1);
 	expect(isProxy(tracked)).toBe(true);
 	tracked.name = 'Saved';
 	await tracked.saveChanges();

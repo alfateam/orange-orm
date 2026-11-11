@@ -550,10 +550,10 @@ declare namespace r {${getTables(isHttp)}
 	function and(filter: RawFilter | RawFilter[], ...filters: RawFilter[]): Filter;
 	function or(filter: RawFilter | RawFilter[], ...filters: RawFilter[]): Filter;
 	function not(): Filter;
-	function transaction(fn: (transaction: RdbClient, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
+	function transaction(fn: (transaction: RdbTransaction, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
 	function query(filter: RawFilter | string): Promise<unknown[]>;
 	function query<T>(filter: RawFilter | string): Promise<T[]>;
-	function transaction(fn: (transaction: RdbClient, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
+	function transaction(fn: (transaction: RdbTransaction, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
 	const filter: Filter;
 	function express(): Express;
 	function express(config: ExpressConfig): Express;
@@ -581,6 +581,12 @@ declare namespace r {${getTables(isHttp)}
 		return `
 export interface RdbClient  {${getTables(isHttp)}
 }
+${isHttp ? '' : `
+export interface RdbTransaction extends RdbClient {
+	/** Held until transaction end. SQLite reserves write access to the entire main database. */
+	advisoryLock(key: string): Promise<void>;
+}
+`}
 
 export interface RdbConfig {
 	db?: Pool | (() => Pool);
@@ -716,7 +722,6 @@ export interface HonoTables {${getHonoTables()}
 	and(filter: RawFilter | RawFilter[], ...filters: RawFilter[]): Filter;
 	or(filter: RawFilter | RawFilter[], ...filters: RawFilter[]): Filter;
 	not(): Filter;
-	transaction(fn: (transaction: RdbClient, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
 	filter: Filter;
     createPatch(original: any[], modified: any[]): JsonPatch;
     createPatch(original: any, modified: any): JsonPatch;`;
@@ -728,7 +733,7 @@ export interface HonoTables {${getHonoTables()}
 	not(): Filter;
 	query(filter: RawFilter | string): Promise<unknown[]>;
 	query<T>(filter: RawFilter | string): Promise<T[]>;
-	transaction(fn: (transaction: RdbClient, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
+	transaction(fn: (transaction: RdbTransaction, ctx: SyncTransactionContext) => Promise<unknown>, options?: TransactionOptions): Promise<void>;
 	filter: Filter;
 	createPatch(original: any[], modified: any[]): JsonPatch;
 	createPatch(original: any, modified: any): JsonPatch;
@@ -14222,6 +14227,122 @@ function requireSyncClient () {
 	return syncClient.exports;
 }
 
+var advisoryLock_1;
+var hasRequiredAdvisoryLock;
+
+function requireAdvisoryLock () {
+	if (hasRequiredAdvisoryLock) return advisoryLock_1;
+	hasRequiredAdvisoryLock = 1;
+	const getSessionContext = requireGetSessionContext();
+	const executeQuery = requireExecuteQuery();
+	const parameterized = requireNewParameterized();
+
+	async function advisoryLock(context, key, tables) {
+		if (typeof key !== 'string' || key.length === 0 || key.includes('\0'))
+			throw new TypeError('advisoryLock requires a non-empty string key without null characters');
+		const session = getSessionContext(context);
+		if (!session.transactionActive || session.transactionLess)
+			throw new Error('advisoryLock requires an active local transaction');
+		// ASCII keeps key encoding consistent across drivers, including VARCHAR bindings.
+		const name = 'orange-orm:advisory:' + encodeURIComponent(key);
+		switch (session.engine) {
+		case 'pg':
+			await query(context, 'SELECT pg_advisory_xact_lock((\'x\' || substr(md5(?), 1, 16))::bit(64)::bigint)', [name]);
+			return;
+		case 'mysql':
+		case 'mariadb': {
+			// Avoid stacking session locks, including concurrent calls for the same key.
+			const locks = session.advisoryLockNames || (session.advisoryLockNames = new Map());
+			if (!locks.has(name)) {
+				const pending = query(context, 'SELECT GET_LOCK(SHA2(?, 256), 31536000) AS acquired', [name])
+					.then(rows => {
+						if (Number(rows[0]?.acquired) !== 1)
+							throw new Error('Could not acquire advisory lock');
+					});
+				locks.set(name, pending);
+			}
+			await locks.get(name);
+			return;
+		}
+		case 'mssql':
+		case 'mssqlNative': {
+			const rows = await query(context, `DECLARE @resource varchar(64), @result int;
+SET @resource = CONVERT(varchar(64), HASHBYTES('SHA2_256', CONVERT(nvarchar(max), ?)), 2);
+EXEC @result = sys.sp_getapplock @Resource = @resource, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = -1;
+SELECT @result AS acquired;`, [name]);
+			// Native and tedious drivers may return multiple result sets for a batch.
+			const result = rows.flat().find(row => row?.acquired != null)?.acquired;
+			if (result == null || Number(result) < 0)
+				throw new Error('Could not acquire advisory lock (SQL Server result: ' + result + ')');
+			return;
+		}
+		case 'oracle':
+			await query(context, `DECLARE
+  lock_name VARCHAR2(64);
+  lock_handle VARCHAR2(128);
+  lock_result INTEGER;
+BEGIN
+  SELECT RAWTOHEX(STANDARD_HASH(?, 'SHA256')) INTO lock_name FROM dual;
+  DBMS_LOCK.ALLOCATE_UNIQUE_AUTONOMOUS(lock_name, lock_handle);
+  lock_result := DBMS_LOCK.REQUEST(lock_handle, DBMS_LOCK.X_MODE, DBMS_LOCK.MAXWAIT, TRUE);
+  IF lock_result NOT IN (0, 4) THEN
+    RAISE_APPLICATION_ERROR(-20001, 'Could not acquire advisory lock (Oracle result: ' || lock_result || ')');
+  END IF;
+END;`, [name]);
+			return;
+		case 'sqlite':
+			await lockSqlite(context, tables);
+			return;
+		default:
+			throw new Error('advisoryLock is not supported by ' + session.engine);
+		}
+	}
+
+	async function lockSqlite(context, tables = {}) {
+		const physicalTables = await query(context, 'PRAGMA main.table_list');
+		for (const table of Object.values(tables)) {
+			if (!table?._columns?.length || typeof table._dbName !== 'string')
+				continue;
+			// Restrict the fallback to real tables in main, never temp tables or views.
+			if (!physicalTables.some(actual => actual.schema === 'main' && actual.name === table._dbName && actual.type === 'table') || /^sqlite_/i.test(table._dbName))
+				continue;
+			const columns = await query(context, 'PRAGMA main.table_xinfo(' + quote(table._dbName) + ')');
+			const column = table._columns.find(mapped => columns.some(actual => actual.name === mapped._dbName && actual.hidden === 0));
+			if (!column)
+				continue;
+			const columnName = quote(column._dbName);
+			await query(context, 'UPDATE main.' + quote(table._dbName) + ' SET ' + columnName + ' = ' + columnName + ' WHERE 0');
+			return;
+		}
+		throw new Error('SQLite advisoryLock requires an existing mapped table with a writable column in the main database');
+	}
+
+	function quote(name) {
+		return '"' + name.replace(/"/g, '""') + '"';
+	}
+
+	function query(context, sql, parameters) {
+		return executeQuery(context, parameterized(sql, parameters));
+	}
+
+	async function releaseAdvisoryLocks(context) {
+		const session = getSessionContext(context);
+		const locks = session.advisoryLockNames;
+		if (!locks)
+			return;
+		for (const [name, pending] of locks) {
+			await pending;
+			const rows = await query(context, 'SELECT RELEASE_LOCK(SHA2(?, 256)) AS released', [name]);
+			if (Number(rows[0]?.released) !== 1)
+				throw new Error('Could not release advisory lock');
+			locks.delete(name);
+		}
+	}
+
+	advisoryLock_1 = { advisoryLock, releaseAdvisoryLocks };
+	return advisoryLock_1;
+}
+
 var client;
 var hasRequiredClient;
 
@@ -14255,6 +14376,7 @@ function requireClient () {
 	const { isAdHocRelation, newAdHocRelation, ownerScopeMarker } = requireAdHocRelation();
 	const adHocFactoryMarker = '__rdbAdHocFactory';
 	const columnScopeMarker = '__rdbColumnScope';
+	const { advisoryLock: acquireAdvisoryLock } = requireAdvisoryLock();
 
 	function rdbClient(options = {}) {
 		flags.useLazyDefaults = false;
@@ -14312,6 +14434,8 @@ function requireClient () {
 				return syncCommand.bind(null, property);
 			}
 		});
+		if (transaction && typeof baseUrl !== 'string')
+			client.advisoryLock = advisoryLock;
 		client.db = baseUrl;
 		client.mssql = onProvider.bind(null, 'mssql');
 		client.mssqlNative = onProvider.bind(null, 'mssqlNative');
@@ -14373,6 +14497,8 @@ function requireClient () {
 		// else {
 		let handler = {
 			get(_target, property,) {
+				if (property === 'advisoryLock')
+					return client.advisoryLock;
 				if (property in client)
 					return Reflect.get(...arguments);
 				else {
@@ -14495,6 +14621,15 @@ function requireClient () {
 			}
 		}
 
+		async function advisoryLock(key) {
+			if (!transaction || transaction.done)
+				throw new Error('advisoryLock requires an active local transaction');
+			const db = await getDb();
+			if (!db || typeof db === 'string' || !db.createTransaction)
+				throw new Error('advisoryLock is not supported through http');
+			await transaction(context => acquireAdvisoryLock(context, key, options.tables));
+		}
+
 		function express(arg) {
 			if (providers.express) {
 				return providers.express(client, { ...options, ...arg }, arg || {});
@@ -14591,6 +14726,9 @@ function requireClient () {
 				catch (e) {
 					await transaction(transaction.rollback.bind(null, e));
 					throw e;
+				}
+				finally {
+					transaction.done = true;
 				}
 			});
 		}
@@ -28303,16 +28441,16 @@ function requireNewPool$4 () {
 			try {
 				await open();
 				foreignKeys = Number((await run('PRAGMA foreign_keys'))[0].foreign_keys);
-				const schema = await run("SELECT type, name, sql FROM main.sqlite_master WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY type, name");
+				const schema = await run('SELECT type, name, sql FROM main.sqlite_master WHERE name NOT LIKE \'sqlite_%\' AND sql IS NOT NULL ORDER BY type, name');
 				if (schema.some(row => /^CREATE\s+VIRTUAL\s/i.test(row.sql)))
 					throw new Error('Native replica cloning does not support virtual tables.');
 				const path = await target.clonePath();
-				await run(`ATTACH DATABASE '${path.replace(/'/g, "''")}' AS orange_clone`);
+				await run(`ATTACH DATABASE '${path.replace(/'/g, '\'\'')}' AS orange_clone`);
 				attached = true;
 				await run('PRAGMA foreign_keys=OFF');
 				await run('BEGIN IMMEDIATE');
 				transaction = true;
-				const old = await run("SELECT type, name FROM orange_clone.sqlite_master WHERE name NOT LIKE 'sqlite_%' AND type IN ('view', 'trigger', 'table') ORDER BY CASE type WHEN 'view' THEN 0 WHEN 'trigger' THEN 1 ELSE 2 END");
+				const old = await run('SELECT type, name FROM orange_clone.sqlite_master WHERE name NOT LIKE \'sqlite_%\' AND type IN (\'view\', \'trigger\', \'table\') ORDER BY CASE type WHEN \'view\' THEN 0 WHEN \'trigger\' THEN 1 ELSE 2 END');
 				for (const row of old) await run(`DROP ${row.type.toUpperCase()} IF EXISTS orange_clone.${quote(row.name)}`);
 				for (const row of schema.filter(row => row.type === 'table')) {
 					await run(qualifySchema(row));
@@ -28320,7 +28458,7 @@ function requireNewPool$4 () {
 					const names = columns.filter(column => !column.hidden).map(column => quote(column.name)).join(',');
 					await run(`INSERT INTO orange_clone.${quote(row.name)} (${names}) SELECT ${names} FROM main.${quote(row.name)}`);
 				}
-				if ((await run("SELECT name FROM main.sqlite_master WHERE name='sqlite_sequence'")).length) {
+				if ((await run('SELECT name FROM main.sqlite_master WHERE name=\'sqlite_sequence\'')).length) {
 					await run('DELETE FROM orange_clone.sqlite_sequence');
 					await run('INSERT INTO orange_clone.sqlite_sequence SELECT * FROM main.sqlite_sequence');
 				}
@@ -28708,9 +28846,10 @@ function requireReleaseDbClient () {
 	function release(context) {
 		var done = getSessionSingleton(context, 'dbClientDone');
 		var pool = getSessionSingleton(context, 'pool');
+		var locks = getSessionSingleton(context, 'advisoryLockNames');
 		deleteSessionContext(context);
 		if (done)
-			done();
+			done(locks?.size ? new Error('Discarding connection with unreleased advisory locks') : undefined);
 		if (pool)
 			return pool.end();
 
@@ -28732,10 +28871,16 @@ function requireCommit () {
 	let releaseDbClient = requireReleaseDbClient();
 	let popChanges = requirePopChanges();
 	const getSessionSingleton = requireGetSessionSingleton();
+	const setSessionSingleton = requireSetSessionSingleton();
+	const { releaseAdvisoryLocks } = requireAdvisoryLock();
 
 	function _commit(context, result) {
 		let hookError;
 		return popAndPushChanges()
+			.then(() => {
+				setSessionSingleton(context, 'transactionActive', false);
+				return releaseAdvisoryLocks(context);
+			})
 			.then(callAfterCommit)
 			.then(releaseDbClient.bind(null, context))
 			.then(onReleased)
@@ -28860,12 +29005,18 @@ function requireRollback () {
 	const resultToPromise = requireResultToPromise();
 	const conflictId = '12345678-1234-1234-1234-123456789012';
 	const getSessionSingleton = requireGetSessionSingleton();
+	const setSessionSingleton = requireSetSessionSingleton();
+	const { releaseAdvisoryLocks } = requireAdvisoryLock();
 
 	function _rollback(context, e) {
 		let hookError;
 		var chain = resultToPromise()
 			.then(() => popChanges(context))
 			.then(executeRollback)
+			.then(() => {
+				setSessionSingleton(context, 'transactionActive', false);
+				return releaseAdvisoryLocks(context);
+			})
 			.then(callAfterRollback)
 			.then(() => releaseDbClient(context))
 			.then(throwHookErrorIfAny);
@@ -29967,7 +30118,8 @@ function requireBegin () {
 			setSessionSingleton(context, 'transactionLess', true);
 			return Promise.resolve();
 		}
-		return executeQuery(context, beginCommand(context));
+		return executeQuery(context, beginCommand(context))
+			.then(() => setSessionSingleton(context, 'transactionActive', true));
 	}
 
 	function isTransactionLess(options) {

@@ -25,6 +25,7 @@ const {
 const { isAdHocRelation, newAdHocRelation, ownerScopeMarker } = require('../adHocRelation');
 const adHocFactoryMarker = '__rdbAdHocFactory';
 const columnScopeMarker = '__rdbColumnScope';
+const { advisoryLock: acquireAdvisoryLock } = require('../advisoryLock');
 
 function rdbClient(options = {}) {
 	flags.useLazyDefaults = false;
@@ -82,6 +83,8 @@ function rdbClient(options = {}) {
 			return syncCommand.bind(null, property);
 		}
 	});
+	if (transaction && typeof baseUrl !== 'string')
+		client.advisoryLock = advisoryLock;
 	client.db = baseUrl;
 	client.mssql = onProvider.bind(null, 'mssql');
 	client.mssqlNative = onProvider.bind(null, 'mssqlNative');
@@ -143,6 +146,8 @@ function rdbClient(options = {}) {
 	// else {
 	let handler = {
 		get(_target, property,) {
+			if (property === 'advisoryLock')
+				return client.advisoryLock;
 			if (property in client)
 				return Reflect.get(...arguments);
 			else {
@@ -265,6 +270,15 @@ function rdbClient(options = {}) {
 		}
 	}
 
+	async function advisoryLock(key) {
+		if (!transaction || transaction.done)
+			throw new Error('advisoryLock requires an active local transaction');
+		const db = await getDb();
+		if (!db || typeof db === 'string' || !db.createTransaction)
+			throw new Error('advisoryLock is not supported through http');
+		await transaction(context => acquireAdvisoryLock(context, key, options.tables));
+	}
+
 	function express(arg) {
 		if (providers.express) {
 			return providers.express(client, { ...options, ...arg }, arg || {});
@@ -361,6 +375,9 @@ function rdbClient(options = {}) {
 			catch (e) {
 				await transaction(transaction.rollback.bind(null, e));
 				throw e;
+			}
+			finally {
+				transaction.done = true;
 			}
 		});
 	}

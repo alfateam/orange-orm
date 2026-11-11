@@ -3,7 +3,7 @@ import type { PGliteOptions } from './pglite.d.ts';
 import type { ConnectionConfiguration } from 'tedious';
 import type { D1Database } from '@cloudflare/workers-types';
 import type { PoolAttributes } from 'oracledb';
-import type { DBClient, SyncClient, SyncCommandHandler, SyncConfig } from './map2';
+import type { DBClient, HttpDBClient, HttpPool, SyncClient, SyncCommandHandler, SyncConfig } from './map2';
 
 export type MergeProperties<T, V> = {
 	[K in keyof T | keyof V]:
@@ -27,12 +27,14 @@ export type DbMapper<T> = {
 } & T;
 
 type MappedDb<T> = {
-	<const C extends AnyCommandMap>(concurrency: Omit<DbOptions<T, C>, 'commands'> & { commands: C }): DBClient<SchemaFromMappedDb<T>, C>;
+	<const O extends DbOptions<T> & { commands: AnyCommandMap }>(concurrency: O): O extends { db: HttpPool | ((...args: any[]) => HttpPool | Promise<HttpPool>) }
+		? HttpDBClient<SchemaFromMappedDb<T>, O['commands']>
+		: DBClient<SchemaFromMappedDb<T>, O['commands']>;
 	<O extends DbOptions<T>>(concurrency: O): NegotiateDbInstance<T, O>;
 } & DbConnectable<T>;
 
 type DbConnectable<T> = {
-	http(url: string): DBClient<SchemaFromMappedDb<T>>;
+	http(url: string): HttpDBClient<SchemaFromMappedDb<T>>;
 	d1(database: D1Database): DBClient<SchemaFromMappedDb<T>>;
 	postgres(connectionString: string, options?: PoolOptions<SchemaFromMappedDb<T>>): DBClient<SchemaFromMappedDb<T>>;
 	pglite(config?: PGliteOptions| string | undefined, options?: PoolOptions<SchemaFromMappedDb<T>>): DBClient<SchemaFromMappedDb<T>>;
@@ -48,7 +50,9 @@ type DbConnectable<T> = {
 };
 
 type NegotiateDbInstance<T, C> = C extends WithDb
-	? DBClient<SchemaFromMappedDb<T>, CommandsFromOptions<C>>
+	? C extends { db: HttpPool | ((...args: any[]) => HttpPool | Promise<HttpPool>) }
+		? HttpDBClient<SchemaFromMappedDb<T>, CommandsFromOptions<C>>
+		: DBClient<SchemaFromMappedDb<T>, CommandsFromOptions<C>>
 	: MappedDb<T>;
 
 type WithDb = {
@@ -91,7 +95,7 @@ type CommandsFromOptions<C> =
 	: Record<string, (args: JsonValue) => Promise<void>>;
 
 interface Connectors<M extends Record<string, any> = any> {
-	http(url: string): Pool;
+	http(url: string): HttpPool;
 	d1(database: D1Database): Pool;
 	postgres(connectionString: string, options?: PoolOptions<M>): Pool;
 	pglite(config?: PGliteOptions| string | undefined, options?: PoolOptions<M>): Pool;
@@ -1161,7 +1165,9 @@ export type MappedDbDef<T> = {
   map<V extends AllowedDbMap<V>>(
     callback: (mapper: DbMapper<T>) => V
   ): MappedDbDef<MergeProperties<T, V>>;
-  <const C extends AnyCommandMap>(concurrency: Omit<DbOptions<T, C>, 'commands'> & { commands: C }): DBClient<SchemaFromMappedDb<T>, C>;
+  <const O extends DbOptions<T> & { commands: AnyCommandMap }>(concurrency: O): O extends { db: HttpPool | ((...args: any[]) => HttpPool | Promise<HttpPool>) }
+    ? HttpDBClient<SchemaFromMappedDb<T>, O['commands']>
+    : DBClient<SchemaFromMappedDb<T>, O['commands']>;
   <O extends DbOptions<T>>(concurrency: O): NegotiateDbInstance<T, O>;
 
   /**

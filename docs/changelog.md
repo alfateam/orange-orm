@@ -1,12 +1,12 @@
 ## Changelog
 
-__Unreleased__
+__5.6.0__
 
-Add `getMany.plain()`, `getOne.plain()` and `getById.plain()` to fetch data without
-change tracking, reactive wrapping or active record methods. Fetching strategies,
-relations and HTTP access controls use the same read path as tracked reads.
-Includes TypeScript support and generated HTTP client declarations. See
-[plain results](../README.md#plain-results) for examples and return values.
+Add `getMany.plain()`, `getOne.plain()` and `getById.plain()` for reads without change tracking or active record methods, locally and over HTTP. Skipping tracking snapshots and proxy wrapping increases performance due to reduced processing and memory overhead.
+
+Add `tx.advisoryLock(key)` for local transactions on PostgreSQL/PGlite, MySQL/MariaDB, SQL Server and Oracle 12.1+ (requires `DBMS_LOCK` permission). Locks are held until commit or rollback. SQLite reserves write access to the entire main database using an existing mapped table. HTTP, SAP ASE and D1 are unsupported.
+
+Pin MySQL/MariaDB transactions to a physical connection and release advisory locks before returning it to the pool.
 
 __5.6.0-beta-16__
 
@@ -77,6 +77,10 @@ pause. `db.close()` disposes sync before storage, clears instance event/memory s
 and awaits worker shutdown. Scope transient operation memory by client instance;
 cancel queued cross-tab locks and release generated worker URLs. Applications still
 choose separate backend/account database identities and bind authentication to them.
+
+__5.5.1__
+
+Add support for Tedious 20 (requires Node.js 22 or newer), while retaining support for earlier Tedious versions.
 
 __5.5.0__  
 Add read-only ad-hoc `many()` and `one()` relations, allowing custom queries across relationships directly from fetch strategies. [#205](https://github.com/alfateam/orange-orm/issues/205)  

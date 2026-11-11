@@ -1149,7 +1149,7 @@ interface SyncInterceptors {
 }
 
 interface Connectors {
-  http(url: string): Pool;
+  http(url: string): HttpPool;
   d1(database: D1Database): Pool;
   postgres(connectionString: string, options?: PoolOptions<any>): Pool;
   pglite(config?: PGliteOptions | string | undefined, options?: PoolOptions<any>): Pool;
@@ -1167,7 +1167,7 @@ type DbConnectable<
   M extends Record<string, TableDefinition<M>>,
   Commands extends AnyCommandMap = {}
 > = {
-  http(url: string): DBClient<M, Commands>;
+  http(url: string): HttpDBClient<M, Commands>;
   d1(database: D1Database): DBClient<M, Commands>;
   postgres(connectionString: string, options?: PoolOptions<M>): DBClient<M, Commands>;
   pglite(config?: PGliteOptions | string | undefined, options?: PoolOptions<M>): DBClient<M, Commands>;
@@ -1185,6 +1185,27 @@ type DbConnectable<
 export interface Pool {
   end(): Promise<void>;
 }
+
+declare const httpPoolBrand: unique symbol;
+export interface HttpPool extends Pool {
+  readonly [httpPoolBrand]: true;
+}
+
+/** A local transaction. Locks are held until commit or rollback. */
+export type TransactionClient<
+  M extends Record<string, TableDefinition<M>>,
+  Commands extends AnyCommandMap = {}
+> = DBClient<M, Commands> & {
+  /** SQLite reserves write access to the entire main database using a mapped table. */
+  advisoryLock(key: string): Promise<void>;
+};
+
+export type HttpDBClient<
+  M extends Record<string, TableDefinition<M>>,
+  Commands extends AnyCommandMap = {}
+> = Omit<DBClient<M, Commands>, 'transaction'> & {
+  (config?: DbOptions<M, Commands>): HttpDBClient<M, Commands>;
+};
 
 export interface SyncEndpointConfig {
   url: string;
@@ -1570,11 +1591,12 @@ export type DBClient<
   defineCommands<const H extends AnyServerCommandHandlers<M>>(handlers: H): H;
   createPatch(original: any[], modified: any[]): JsonPatch;
   createPatch(original: any, modified: any): JsonPatch;
+  <O extends DbOptions<M, Commands>>(config: O): O extends { db: HttpPool | ((...args: any[]) => HttpPool | Promise<HttpPool>) } ? HttpDBClient<M, Commands> : DBClient<M, Commands, Sync>;
   (
     config?: DbOptions<M, Commands>
   ): DBClient<M, Commands, Sync>;
   transaction<TR = unknown>(
-    fn: (db: DBClient<M, Commands>, ctx: SyncTransactionContext) => Promise<TR> | TR
+    fn: (db: TransactionClient<M, Commands>, ctx: SyncTransactionContext) => Promise<TR> | TR
   ): Promise<TR>;
   express(): import('express').RequestHandler;
   express(config: ExpressConfig<M>): import('express').RequestHandler;
