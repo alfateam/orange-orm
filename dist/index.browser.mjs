@@ -5282,9 +5282,11 @@ function requireHostLocal () {
 			async function fn(context) {
 				setSessionSingleton(context, 'ignoreSerializable', true);
 				let patch = body.patch;
-				const options = { ..._options, ...body.options, isHttp };
+				const options = isHttp
+					? httpPatchOptions(table, _options, body.options)
+					: { ..._options, ...body.options, isHttp };
 				const adHocPlan = await executePath(context, {
-					...options,
+					...(isHttp ? _options : options),
 					request: _req,
 					response: _res,
 					prepareAdHoc: true,
@@ -5348,7 +5350,7 @@ function requireHostLocal () {
 
 			async function fn(context) {
 				setSessionSingleton(context, 'ignoreSerializable', true);
-				const options = { ..._options, ...body.options, JSONFilter: body, request, response, isHttp };
+				const options = { ..._options, ...(isHttp ? undefined : body.options), JSONFilter: body, request, response, isHttp };
 				result = await executePath(context, options);
 			}
 		}
@@ -5429,6 +5431,41 @@ function requireHostLocal () {
 		}
 
 		return c;
+	}
+
+	function httpPatchOptions(table, server, requested) {
+		const options = { ...server };
+		if (!requested || typeof requested !== 'object' || Array.isArray(requested))
+			return options;
+
+		Object.assign(options, concurrencyOverrides(table, server, requested));
+		if (Object.hasOwn(requested, 'strategy'))
+			options.strategy = requested.strategy;
+		if (typeof requested.deduceStrategy === 'boolean')
+			options.deduceStrategy = requested.deduceStrategy;
+		return options;
+	}
+
+	function concurrencyOverrides(table, server, requested) {
+		const overrides = {};
+		if (['optimistic', 'skipOnConflict', 'overwrite'].includes(requested.concurrency))
+			overrides.concurrency = requested.concurrency;
+		if (!table)
+			return overrides;
+
+		for (const [name, value] of Object.entries(requested)) {
+			if (!value || typeof value !== 'object' || Array.isArray(value) || name in Object.prototype)
+				continue;
+			if (['readonly', 'concurrency', 'strategy', 'deduceStrategy'].includes(name))
+				continue;
+			const relation = Object.hasOwn(table._relations, name) ? table._relations[name] : undefined;
+			if (!relation && !table._columns.some(column => column.alias === name))
+				continue;
+			const nested = concurrencyOverrides(relation?.childTable, server?.[name], value);
+			if (Object.keys(nested).length)
+				overrides[name] = { ...server?.[name], ...nested };
+		}
+		return overrides;
 	}
 
 	hostLocal_1 = hostLocal;

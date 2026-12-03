@@ -2,11 +2,11 @@
 
 ## Supported versions
 
-The following table describes the versions of this project that are currently supported with security updates:
-- [x] 4.x
-- [ ] 3.x
-- [ ] 2.x
-- [ ] 1.x
+| Version | Security updates |
+| --- | --- |
+| 5.x | Supported |
+| 4.x | Support ended |
+| 1.x–3.x | Unsupported |
 
 ## Responsible disclosure policy
 

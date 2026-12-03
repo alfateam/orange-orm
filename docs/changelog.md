@@ -1,5 +1,15 @@
 ## Changelog
 
+__5.6.1__
+
+Fix an access control issue in the Express and Hono adapters. In 5.6.0, HTTP clients could override the server's `baseFilter`, `readonly`, and `disableBulkDeletes` settings, allowing access to other tenants' rows or bulk deletion of protected data. Applications using either adapter should upgrade to 5.6.1.
+
+PATCH requests still support fetch strategies and concurrency settings for individual columns and relations. Server-configured permissions are preserved when those settings are applied.
+
+Reported by Zachariah Mithani (AploSec). [GHSA-j5gg-hxv4-74gm](https://github.com/alfateam/orange-orm/security/advisories/GHSA-j5gg-hxv4-74gm)
+
+Security updates continue for 5.x. Security support for 4.x has ended.
+
 __5.6.0__  
 Add `getMany.plain()`, `getOne.plain()` and `getById.plain()` for reads without change tracking or active record methods, locally and over HTTP. Skipping tracking snapshots and proxy wrapping increases performance due to reduced processing and memory overhead.  
 Add `tx.advisoryLock(key)` for local transactions on PostgreSQL/PGlite, MySQL/MariaDB, SQL Server and Oracle 12.1+ (requires `DBMS_LOCK` permission). Locks are held until commit or rollback. SQLite reserves write access to the entire main database using an existing mapped table. HTTP, SAP ASE and D1 are unsupported.  
