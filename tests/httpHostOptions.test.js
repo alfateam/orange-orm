@@ -10,9 +10,8 @@ const map = orange.map(x => ({
 	}))
 }));
 
-test.each(['express', 'hono'])('%s keeps the server filter and bulk delete policy', async adapter => {
+async function withHttpTable(adapter, config, run) {
 	const db = map.sqlite(':memory:');
-	const config = { item: { baseFilter: db => db.item.id.eq(1), disableBulkDeletes: true } };
 	let server;
 	try {
 		await db.query('create table item (id integer primary key)');
@@ -29,6 +28,18 @@ test.each(['express', 'hono'])('%s keeps the server filter and bulk delete polic
 			const app = new Hono().all('/', db.hono(config));
 			request = init => app.request('/?table=item', init);
 		}
+		await run(request, db);
+	}
+	finally {
+		if (server)
+			await new Promise(resolve => server.close(resolve));
+		await db.close();
+	}
+}
+
+test.each(['express', 'hono'])('%s keeps the server filter and bulk delete policy', async adapter => {
+	const config = { item: { baseFilter: db => db.item.id.eq(1), disableBulkDeletes: true } };
+	await withHttpTable(adapter, config, async (request, db) => {
 		const post = (path, options) => request({
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -40,12 +51,48 @@ test.each(['express', 'hono'])('%s keeps the server filter and bulk delete polic
 		expect(await rows.json()).toEqual([{ id: 1 }]);
 		expect((await post('delete', {})).status).toBe(403);
 		expect(await db.query('select count(*) as total from item')).toEqual([{ total: 2 }]);
-	}
-	finally {
-		if (server)
-			await new Promise(resolve => server.close(resolve));
-		await db.close();
-	}
+	});
+});
+
+test.each(['express', 'hono'])('%s runs PATCH hooks in the write transaction', async adapter => {
+	const calls = [];
+	const hooks = {
+		beforeBegin: () => calls.push('beforeBegin'),
+		afterBegin: (_db, req) => calls.push(req.method),
+		beforeCommit: async (db, req) => {
+			calls.push('beforeCommit');
+			if (req.headers['x-rollback']) {
+				expect(await db.item.count()).toBe(1);
+				throw new Error('forced rollback');
+			}
+		},
+		afterCommit: () => calls.push('afterCommit'),
+		afterRollback: () => calls.push('afterRollback')
+	};
+	await withHttpTable(adapter, { hooks: { transaction: hooks } }, async (request, db) => {
+		const patch = (operations, headers = {}) => request({
+			method: 'PATCH',
+			headers: { 'content-type': 'application/json', ...headers },
+			body: JSON.stringify({ patch: operations })
+		});
+		const empty = await patch([]);
+		expect(empty.status).toBe(200);
+		expect((await empty.json()).changed).toEqual([]);
+		expect(calls.splice(0)).toEqual(['beforeBegin', 'PATCH', 'beforeCommit', 'afterCommit']);
+
+		const deletion = [{ op: 'remove', path: '/[1]', oldValue: { id: 1 } }];
+		const rejected = await patch(deletion, { 'x-rollback': '1' });
+		expect(rejected.ok).toBe(false);
+		expect(await rejected.text()).toContain('forced rollback');
+		expect(calls.splice(0)).toEqual(['beforeBegin', 'PATCH', 'beforeCommit', 'afterRollback']);
+		expect(await db.item.count()).toBe(2);
+
+		const deleted = await patch(deletion);
+		expect(deleted.status).toBe(200);
+		expect((await deleted.json()).changed).toEqual([]);
+		expect(calls).toEqual(['beforeBegin', 'PATCH', 'beforeCommit', 'afterCommit']);
+		expect(await db.item.count()).toBe(1);
+	});
 });
 
 test('HTTP patch merges concurrency without replacing nested server permissions', async () => {

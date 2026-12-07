@@ -25,7 +25,7 @@ function hostLocal() {
 		return getMeta(table);
 
 	}
-	async function patch(body, _req, _res) {
+	async function patch(body, request, response) {
 		if (!table) {
 			const error = new Error('Table is not exposed');
 			// @ts-ignore
@@ -35,18 +35,7 @@ function hostLocal() {
 		body = typeof body === 'string' ? JSON.parse(body) : body;
 		let result;
 
-		if (transaction)
-			await transaction(fn);
-		else {
-			if (typeof db === 'function') {
-				let dbPromise = db();
-				if (dbPromise.then)
-					db = await dbPromise;
-				else
-					db = dbPromise;
-			}
-			await db.transaction(fn);
-		}
+		await runTransaction(fn, request, response, false);
 		return result;
 
 		async function fn(context) {
@@ -57,8 +46,8 @@ function hostLocal() {
 				: { ..._options, ...body.options, isHttp };
 			const adHocPlan = await executePath(context, {
 				...(isHttp ? _options : options),
-				request: _req,
-				response: _res,
+				request,
+				response,
 				prepareAdHoc: true,
 				sourceStrategy: options.strategy
 			});
@@ -70,52 +59,8 @@ function hostLocal() {
 		body = typeof body === 'string' ? JSON.parse(body) : body;
 		let result;
 
-		if (transaction)
-			await transaction(fn);
-		else {
-			if (typeof db === 'function') {
-				let dbPromise = db();
-				if (dbPromise.then)
-					db = await dbPromise;
-				else
-					db = dbPromise;
-			}
-			const beforeBegin = getTransactionHook('beforeBegin');
-			const afterBegin = getTransactionHook('afterBegin');
-			const beforeCommit = getTransactionHook('beforeCommit');
-			const afterCommit = getTransactionHook('afterCommit');
-			const afterRollback = getTransactionHook('afterRollback');
-			const hasTransactionHooks = !!(beforeBegin
-				|| afterBegin
-				|| beforeCommit
-				|| afterCommit
-				|| afterRollback);
-			if (!hasTransactionHooks && readonlyOps.includes(body.path) && !hasLockingStrategy(body))
-				await db.transaction({ readonly: true }, fn);
-			else {
-				await db.transaction(async (context) => {
-					const hookDb = typeof client === 'function'
-						? client({ transaction: (fn) => fn(context) })
-						: (client || db);
-					if (afterCommit)
-						setSessionSingleton(context, 'afterCommitHook', () =>
-							afterCommit(hookDb, request, response)
-						);
-					if (afterRollback)
-						setSessionSingleton(context, 'afterRollbackHook', (error) =>
-							afterRollback(hookDb, request, response, error)
-						);
-					if (beforeBegin)
-						await beforeBegin(hookDb, request, response);
-					if (afterBegin)
-						await afterBegin(hookDb, request, response);
-					await fn(context);
-					if (beforeCommit)
-						await beforeCommit(hookDb, request, response);
-				});
-			}
-
-		}
+		const readonly = readonlyOps.includes(body.path) && !hasLockingStrategy(body);
+		await runTransaction(fn, request, response, readonly);
 		return result;
 
 		async function fn(context) {
@@ -123,6 +68,48 @@ function hostLocal() {
 			const options = { ..._options, ...(isHttp ? undefined : body.options), JSONFilter: body, request, response, isHttp };
 			result = await executePath(context, options);
 		}
+	}
+
+	async function runTransaction(fn, request, response, readonly) {
+		if (transaction)
+			return transaction(fn);
+		if (typeof db === 'function') {
+			const connection = db();
+			db = connection.then ? await connection : connection;
+		}
+		const beforeBegin = getTransactionHook('beforeBegin');
+		const afterBegin = getTransactionHook('afterBegin');
+		const beforeCommit = getTransactionHook('beforeCommit');
+		const afterCommit = getTransactionHook('afterCommit');
+		const afterRollback = getTransactionHook('afterRollback');
+		const hasTransactionHooks = !!(beforeBegin
+			|| afterBegin
+			|| beforeCommit
+			|| afterCommit
+			|| afterRollback);
+		if (!hasTransactionHooks)
+			return readonly ? db.transaction({ readonly: true }, fn) : db.transaction(fn);
+
+		return db.transaction(async (context) => {
+			const hookDb = typeof client === 'function'
+				? client({ transaction: (fn) => fn(context) })
+				: (client || db);
+			if (afterCommit)
+				setSessionSingleton(context, 'afterCommitHook', () =>
+					afterCommit(hookDb, request, response)
+				);
+			if (afterRollback)
+				setSessionSingleton(context, 'afterRollbackHook', (error) =>
+					afterRollback(hookDb, request, response, error)
+				);
+			if (beforeBegin)
+				await beforeBegin(hookDb, request, response);
+			if (afterBegin)
+				await afterBegin(hookDb, request, response);
+			await fn(context);
+			if (beforeCommit)
+				await beforeCommit(hookDb, request, response);
+		});
 	}
 
 	function hasLockingStrategy(body) {

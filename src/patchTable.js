@@ -47,6 +47,8 @@ async function patchTableCore(context, table, patches, { strategy = undefined, d
 
 
 	async function toDtos(set) {
+		if (set.size === 0)
+			return [];
 		set = [...set];
 		const rows = await table.getManyDto(context, set, stripLockingStrategy(strategy));
 		return adHocPlan ? adHocPlan.materialize(rows) : rows;
