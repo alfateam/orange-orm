@@ -1,7 +1,13 @@
 ## Changelog
 
-__5.6.1__
+__5.6.2__  
+Fix an access control issue in the Express and Hono adapters that allowed HTTP PATCH requests to read or modify rows outside the server's `baseFilter`. PATCH now runs the same transaction hooks as POST, including hooks that set the tenant for database row-level security. If a row is missing or outside the filter, the whole save rolls back with HTTP 404. Empty and deletion-only patches return `changed: []`. [GHSA-hqhc-2q35-vm98](https://github.com/alfateam/orange-orm/security/advisories/GHSA-hqhc-2q35-vm98)
 
+HTTP reads and PATCH responses now apply each related table's own `baseFilter` before pagination and when evaluating relation existence and counts. A directly exposed child table still needs its own access rule.
+
+On Cloudflare D1 and SAP ASE, HTTP PATCH writes now return HTTP 403 if the target table or any table reachable through its mapped relations has a `baseFilter`.
+
+__5.6.1__  
 Fix an access control issue in the Express and Hono adapters. In 5.6.0, HTTP clients could override the server's `baseFilter`, `readonly`, and `disableBulkDeletes` settings, allowing access to other tenants' rows or bulk deletion of protected data. Applications using either adapter should upgrade to 5.6.1.
 
 PATCH requests still support fetch strategies and concurrency settings for individual columns and relations. Server-configured permissions are preserved when those settings are applied.

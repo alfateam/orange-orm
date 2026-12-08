@@ -1107,221 +1107,6 @@ function requireHostHono () {
 	return hostHono_1;
 }
 
-var require$$0$2 = /*@__PURE__*/getDefaultExportFromNamespaceIfPresent(fastJsonPatch);
-
-var dateToISOString_1;
-var hasRequiredDateToISOString;
-
-function requireDateToISOString () {
-	if (hasRequiredDateToISOString) return dateToISOString_1;
-	hasRequiredDateToISOString = 1;
-	function dateToISOString(date) {
-		let tzo = -date.getTimezoneOffset();
-		let dif = tzo >= 0 ? '+' : '-';
-
-		function pad(num) {
-			let norm = Math.floor(Math.abs(num));
-			return (norm < 10 ? '0' : '') + norm;
-		}
-
-		function padMilli(d) {
-			return (d.getMilliseconds() + '').padStart(3, '0');
-		}
-
-		return date.getFullYear() +
-			'-' + pad(date.getMonth() + 1) +
-			'-' + pad(date.getDate()) +
-			'T' + pad(date.getHours()) +
-			':' + pad(date.getMinutes()) +
-			':' + pad(date.getSeconds()) +
-			'.' + padMilli(date) +
-			dif + pad(tzo / 60) +
-			':' + pad(tzo % 60);
-	}
-
-	dateToISOString_1 = dateToISOString;
-	return dateToISOString_1;
-}
-
-var stringify_1;
-var hasRequiredStringify;
-
-function requireStringify () {
-	if (hasRequiredStringify) return stringify_1;
-	hasRequiredStringify = 1;
-	let dateToISOString = requireDateToISOString();
-
-	function stringify(value) {
-		return JSON.stringify(value, replacer);
-	}
-
-	function replacer(key, value) {
-		// @ts-ignore
-		if (typeof value === 'bigint')
-			return value.toString();
-		else if (value instanceof Date  && !isNaN(value))
-			return dateToISOString(value);
-		else
-			return value;
-	}
-
-	stringify_1 = stringify;
-	return stringify_1;
-}
-
-var newMemoryId;
-var hasRequiredNewMemoryId;
-
-function requireNewMemoryId () {
-	if (hasRequiredNewMemoryId) return newMemoryId;
-	hasRequiredNewMemoryId = 1;
-	let nextId = 1;
-
-	newMemoryId = function newMemoryId() {
-		return `tmp${nextId++}`;
-	};
-	return newMemoryId;
-}
-
-var createPatch;
-var hasRequiredCreatePatch;
-
-function requireCreatePatch () {
-	if (hasRequiredCreatePatch) return createPatch;
-	hasRequiredCreatePatch = 1;
-	const jsonpatch = require$$0$2;
-	let dateToIsoString = requireDateToISOString();
-	let stringify = requireStringify();
-	let newMemoryId = requireNewMemoryId();
-
-	createPatch = function createPatch(original, dto, options) {
-		let subject = toCompareObject({ d: original }, options, true);
-		let clonedDto = toCompareObject({ d: dto }, options, true);
-		let keyPositionMap = toKeyPositionMap(dto);
-		let observer = jsonpatch.observe(subject);
-		subject.d = clonedDto.d;
-		let changes = jsonpatch.generate(observer);
-		let clonedOriginal = toCompareObject(original, options);
-		let {inserted, deleted, updated}  = splitChanges(changes);
-		updated.sort(comparePatch);
-		return [...inserted, ...updated, ...deleted];
-
-		function splitChanges(changes) {
-			let inserted = [];
-			let deleted = [];
-			let updated = [];
-			for (let change of changes) {
-				change.path = change.path.substring(2);
-				if (change.op === 'add' && change.path.split('/').length === 2) {
-					inserted.push(change);
-				}
-				else if (change.op === 'remove' && change.path.split('/').length === 2) {
-					addOldValue(change);
-					deleted.push(change);
-				} else {
-					addOldValue(change);
-					updated.push(change);
-				}
-			}
-			return { inserted, updated, deleted};
-		}
-
-		function addOldValue(change) {
-			if (change.op === 'remove' || change.op === 'replace') {
-				let splitPath = change.path.split('/');
-				splitPath.shift();
-				change.oldValue = splitPath.reduce(extract, clonedOriginal);
-			}
-			else
-				return change;
-
-			function extract(obj, element) {
-				return obj[element];
-			}
-
-			return change;
-		}
-
-		function toKeyPositionMap(rows) {
-			return rows.reduce((map, element, i) => {
-				if (options && options.keys && element === Object(element)) {
-					let key = [];
-					for (let i = 0; i < options.keys.length; i++) {
-						let keyName = options.keys[i].name;
-						key.push(negotiateTempKey(element[keyName]));
-					}
-					map[stringify(key)] = i;
-				}
-				else if ('id' in element)
-					map[stringify([element.id])] = i;
-				else
-					map[i] = i;
-				return map;
-			}, {});
-
-		}
-
-		function toCompareObject(object, options, isRoot) {
-			if (Array.isArray(object)) {
-				let copy = { __patchType: 'Array' };
-				for (let i = 0; i < object.length; i++) {
-					let element = toCompareObject(object[i], options);
-					if (options && options.keys && element === Object(element)) {
-						let key = [];
-						for (let i = 0; i < options.keys.length; i++) {
-							let keyName = options.keys[i].name;
-							key.push(negotiateTempKey(element[keyName]));
-						}
-						copy[stringify(key)] = element;
-					}
-					else if (element === Object(element) && 'id' in element)
-						copy[stringify([element.id])] = element;
-					else
-						copy[i] = element;
-				}
-				return copy;
-			}
-			else if (typeof object === 'bigint')
-				return object.toString();
-			else if (isValidDate(object))
-				return dateToIsoString(object);
-			else if (object === Object(object)) {
-				let copy = {};
-				for (let name in object) {
-					// Query projections (aggregates and ad-hoc relations) are intentionally
-					// outside the mapped metadata and must never become write patches.
-					if (!isRoot && options?.columns
-						&& !(name in options.columns)
-						&& !(name in (options.relations || {})))
-						continue;
-					copy[name] = toCompareObject(object[name], isRoot ? options : options && options.relations && options.relations[name]);
-				}
-				return copy;
-			}
-			return object;
-		}
-
-		function isValidDate(d) {
-			return d instanceof Date && !isNaN(d);
-		}
-
-		function negotiateTempKey(value) {
-			if (value === undefined)
-				return `~${newMemoryId()}`;
-			else
-				return value;
-		}
-
-		function comparePatch(a, b) {
-			const aPathArray = a.path.split('/');
-			const bPathArray = b.path.split('/');
-			return (aPathArray.length - bPathArray.length) || (keyPositionMap[aPathArray[1]] ?? Infinity - keyPositionMap[bPathArray[1]] ?? Infinity) || a.path.localeCompare(b.path);
-		}
-
-	};
-	return createPatch;
-}
-
 var extractSql;
 var hasRequiredExtractSql;
 
@@ -1633,6 +1418,542 @@ function requireEmptyFilter () {
 	return emptyFilter_1;
 }
 
+var tryGetSessionContext_1;
+var hasRequiredTryGetSessionContext;
+
+function requireTryGetSessionContext () {
+	if (hasRequiredTryGetSessionContext) return tryGetSessionContext_1;
+	hasRequiredTryGetSessionContext = 1;
+	function tryGetSessionContext(context) {
+		if (context)
+			return context.rdb;
+	}
+
+	tryGetSessionContext_1 = tryGetSessionContext;
+	return tryGetSessionContext_1;
+}
+
+var getSessionContext_1;
+var hasRequiredGetSessionContext;
+
+function requireGetSessionContext () {
+	if (hasRequiredGetSessionContext) return getSessionContext_1;
+	hasRequiredGetSessionContext = 1;
+	let tryGetSessionContext = requireTryGetSessionContext();
+
+	function getSessionContext(context) {
+		const rdb = tryGetSessionContext(context);
+		if (!rdb)
+			throw new Error('Rdb transaction is no longer available. Is promise chain broken ?');
+		return rdb;
+	}
+
+	getSessionContext_1 = getSessionContext;
+	return getSessionContext_1;
+}
+
+var newForeignKeyFilter_1;
+var hasRequiredNewForeignKeyFilter;
+
+function requireNewForeignKeyFilter () {
+	if (hasRequiredNewForeignKeyFilter) return newForeignKeyFilter_1;
+	hasRequiredNewForeignKeyFilter = 1;
+	function newForeignKeyFilter(context, joinRelation, parentRow) {
+		var columns = joinRelation.columns;
+		var rightTable = joinRelation.childTable;
+
+		var filter = getNextFilterPart(0);
+
+		for (var i = 1; i < columns.length; i++) {
+
+			filter = filter.and(getNextFilterPart(i));
+		}
+
+		function getNextFilterPart(index) {
+			var column = columns[index];
+			var pk = rightTable._primaryColumns[index];
+			return column.eq(context, parentRow[pk.alias]);
+		}
+		return filter;
+	}
+
+	newForeignKeyFilter_1 = newForeignKeyFilter;
+	return newForeignKeyFilter_1;
+}
+
+var adHocRelation;
+var hasRequiredAdHocRelation;
+
+function requireAdHocRelation () {
+	if (hasRequiredAdHocRelation) return adHocRelation;
+	hasRequiredAdHocRelation = 1;
+	const marker = '__rdbAdHocRelation';
+	const ownerScopeMarker = '__rdbAdHocOwnerScope';
+
+	function isAdHocRelation(value) {
+		return !!value && typeof value === 'object'
+			&& (value[marker] === 'many' || value[marker] === 'one')
+			&& typeof value.table === 'string';
+	}
+
+	function newAdHocRelation(kind, table, strategy) {
+		return {
+			[marker]: kind,
+			table,
+			strategy: strategy || {}
+		};
+	}
+
+	adHocRelation = {
+		marker,
+		ownerScopeMarker,
+		isAdHocRelation,
+		newAdHocRelation
+	};
+	return adHocRelation;
+}
+
+var patchScope_1;
+var hasRequiredPatchScope;
+
+function requirePatchScope () {
+	if (hasRequiredPatchScope) return patchScope_1;
+	hasRequiredPatchScope = 1;
+	const emptyFilter = requireEmptyFilter();
+	const getSession = requireGetSessionContext();
+	const negotiateFilter = requireNegotiateRawSqlFilter();
+	const foreignKeyFilter = requireNewForeignKeyFilter();
+	const { isAdHocRelation } = requireAdHocRelation();
+
+	function deny() {
+		throw Object.assign(new Error('This PATCH operation cannot be authorized with the configured base filter.'), { status: 403 });
+	}
+
+	function unavailable() {
+		throw Object.assign(new Error('Row not found or unavailable.'), { status: 404 });
+	}
+
+	async function patchScope(context, { table, tables, tableConfigs }, strategy, resolveFilter) {
+		const names = new Map();
+		for (const [name, target] of Object.entries(tables || {})) {
+			if (tableConfigs?.[name]?.baseFilter) {
+				if (names.has(target))
+					deny();
+				names.set(target, name);
+			}
+		}
+		if (!names.size)
+			return;
+
+		function reachableFilters(target, seen = new Set(), filtered = []) {
+			if (!seen.has(target)) {
+				seen.add(target);
+				if (names.has(target))
+					filtered.push(target);
+				for (const rel of Object.values(target._relations))
+					reachableFilters(rel.childTable, seen, filtered);
+			}
+			return filtered;
+		}
+
+		const scopedTables = reachableFilters(table);
+		const scopedWrites = scopedTables.length > 0;
+		if (scopedWrites || hasScopedProjection(strategy))
+			validateProjection(table, strategy);
+		if (!scopedWrites)
+			return;
+		const session = getSession(context);
+		const filters = new Map();
+		for (const target of scopedTables)
+			await filterFor(target);
+		const pending = new Map();
+		return { existing, changed, deleted, finish, validatePath, validateInsert, validateDelete, scopedKeys, deny, unavailable };
+
+		function requireTransaction() {
+			if (!session.transactionActive || session.transactionLess || session.engine === 'sap')
+				deny();
+		}
+
+		function changed(target, row, parent, relation) {
+			const checks = pending.get(row) || [];
+			if (!checks.some(check => check.parent === parent && check.relation === relation))
+				checks.push({ target, parent, relation });
+			pending.set(row, checks);
+		}
+
+		function deleted(row) {
+			pending.delete(row);
+		}
+
+		async function finish() {
+			for (const [row, checks] of pending) {
+				for (const { target, parent, relation } of checks)
+					await verify(target, row, parent, relation);
+			}
+		}
+
+		async function scopedKeys(target, rows) {
+			let keys = emptyFilter;
+			for (const row of rows) {
+				let pk = emptyFilter;
+				for (const col of target._primaryColumns)
+					pk = pk.and(context, col.eq(context, row[col.alias]));
+				if (pk === emptyFilter)
+					deny();
+				keys = keys.or(context, pk);
+			}
+			if (keys === emptyFilter)
+				deny();
+			return keys.and(context, await filterFor(target));
+		}
+
+		async function filterFor(target) {
+			if (!filters.has(target)) {
+				const name = names.get(target);
+				const filter = name && await resolveFilter(name, target);
+				const sql = filter && negotiateFilter(context, filter, target, true);
+				filters.set(target, sql?.sql() ? sql.prepend('(').append(')') : emptyFilter);
+			}
+			return filters.get(target);
+		}
+
+		async function existing(target, key, parent, relation) {
+			requireTransaction();
+			if (!Array.isArray(key) || key.length !== target._primaryColumns.length || key.some(v => !['number', 'string', 'boolean'].includes(typeof v)))
+				unavailable();
+			const pk = Object.fromEntries(target._primaryColumns.map((col, i) => [col.alias, key[i]]));
+			await verify(target, pk, parent, relation, true);
+		}
+
+		async function verify(target, row, parent, relation, lock = false) {
+			let filter = await scopedKeys(target, [row]);
+			if (relation)
+				filter = filter.and(context, foreignKeyFilter(context, relation.joinRelation, parent));
+			const columns = Object.fromEntries(target._primaryColumns.map(col => [col.alias, true]));
+			if (lock && (session.engine !== 'sqlite' || strategy?.forUpdate || strategy?.skipLocked)) {
+				columns.forUpdate = true;
+				columns.skipLocked = !!strategy?.skipLocked;
+			}
+			const rows = await target.getManyDto(context, filter, columns);
+			if (!rows.length)
+				unavailable();
+		}
+
+		function validatePath(target, path, relation) {
+			const name = path[0];
+			if (target._columns.some(col => col.alias === name)) {
+				if (target._primaryColumns.some(col => col.alias === name)
+					|| relation?.joinRelation.columns.some(col => col.alias === name))
+					deny();
+			}
+			else {
+				const rel = target._relations[name];
+				if (!rel?.joinRelation || rel.isMany && path.length < 2)
+					deny();
+			}
+		}
+
+		function validateInsert(target, value, options) {
+			requireTransaction();
+			// A conflict-handling insert may update an existing, invisible row.
+			if (!value || typeof value !== 'object' || Array.isArray(value)
+				|| options.concurrency && options.concurrency !== 'optimistic'
+				|| target._primaryColumns.some(col => options[col.alias]?.concurrency && options[col.alias].concurrency !== 'optimistic')
+				|| Object.keys(value).some(name => !target._columns.some(col => col.alias === name)
+					&& !target._relations[name]?.joinRelation))
+				deny();
+		}
+
+		function validateDelete(target, seen = new Set()) {
+			if (seen.has(target))
+				return;
+			seen.add(target);
+			for (const rel of Object.values(target._relations)) {
+				if (!rel.joinRelation)
+					continue;
+				if (names.has(rel.childTable))
+					deny();
+				validateDelete(rel.childTable, seen);
+			}
+		}
+
+		function hasScopedProjection(projection) {
+			if (!projection || typeof projection !== 'object')
+				return false;
+			if (isAdHocRelation(projection) && tables[projection.table] && reachableFilters(tables[projection.table]).length)
+				return true;
+			return Object.values(projection).some(hasScopedProjection);
+		}
+
+		function validateProjection(target, projection) {
+			if (projection && typeof projection === 'object' && ('path' in projection || 'args' in projection))
+				deny();
+			for (const [name, value] of Object.entries(projection || {})) {
+				if (isAdHocRelation(value)) {
+					const child = tables[value.table];
+					if (!child)
+						deny();
+					validateProjection(child, value.strategy);
+				}
+				else if (Object.hasOwn(target._relations, name) && value !== false) {
+					const child = target._relations[name].childTable;
+					validateProjection(child, value);
+				}
+				else if (value && typeof value === 'object') {
+					if (name === 'orderBy' && Array.isArray(value) && value.every(v => typeof v === 'string'))
+						continue;
+					validateExpression(target, value);
+				}
+			}
+		}
+
+		// PATCH projections are reads. Only accept predicates on mapped columns;
+		// a request expression must never dispatch another table operation.
+		function validateExpression(target, expr) {
+			if (Array.isArray(expr)) {
+				expr.forEach(arg => validateExpression(target, arg));
+				return;
+			}
+			if (!expr || typeof expr !== 'object')
+				return;
+			if (Object.keys(expr).length === 1 && typeof expr.__columnRef === 'string' && /^(?:\$(?:root|scope\.s\d+)\.)?\w+$/.test(expr.__columnRef))
+				return;
+			if (Object.keys(expr).length !== 2 || typeof expr.path !== 'string' || !Array.isArray(expr.args))
+				deny();
+			const parts = expr.path.split('.');
+			const op = parts.pop();
+			for (const part of parts) {
+				if (Object.hasOwn(target._relations, part)) {
+					target = target._relations[part].childTable;
+				}
+				else if (!target._columns.some(col => col.alias === part))
+					deny();
+			}
+			if (!/^(_aggregate|groupCount|where|and|or|not|eq|equal|ne|notEqual|lt|lessThan|le|lessThanOrEqual|gt|greaterThan|ge|greaterThanOrEqual|in|between|startsWith|endsWith|contains|exists|any|all|none|count)$/i.test(op))
+				deny();
+			expr.args.forEach(arg => validateExpression(target, arg));
+		}
+	}
+
+	patchScope_1 = patchScope;
+	return patchScope_1;
+}
+
+var require$$0$2 = /*@__PURE__*/getDefaultExportFromNamespaceIfPresent(fastJsonPatch);
+
+var dateToISOString_1;
+var hasRequiredDateToISOString;
+
+function requireDateToISOString () {
+	if (hasRequiredDateToISOString) return dateToISOString_1;
+	hasRequiredDateToISOString = 1;
+	function dateToISOString(date) {
+		let tzo = -date.getTimezoneOffset();
+		let dif = tzo >= 0 ? '+' : '-';
+
+		function pad(num) {
+			let norm = Math.floor(Math.abs(num));
+			return (norm < 10 ? '0' : '') + norm;
+		}
+
+		function padMilli(d) {
+			return (d.getMilliseconds() + '').padStart(3, '0');
+		}
+
+		return date.getFullYear() +
+			'-' + pad(date.getMonth() + 1) +
+			'-' + pad(date.getDate()) +
+			'T' + pad(date.getHours()) +
+			':' + pad(date.getMinutes()) +
+			':' + pad(date.getSeconds()) +
+			'.' + padMilli(date) +
+			dif + pad(tzo / 60) +
+			':' + pad(tzo % 60);
+	}
+
+	dateToISOString_1 = dateToISOString;
+	return dateToISOString_1;
+}
+
+var stringify_1;
+var hasRequiredStringify;
+
+function requireStringify () {
+	if (hasRequiredStringify) return stringify_1;
+	hasRequiredStringify = 1;
+	let dateToISOString = requireDateToISOString();
+
+	function stringify(value) {
+		return JSON.stringify(value, replacer);
+	}
+
+	function replacer(key, value) {
+		// @ts-ignore
+		if (typeof value === 'bigint')
+			return value.toString();
+		else if (value instanceof Date  && !isNaN(value))
+			return dateToISOString(value);
+		else
+			return value;
+	}
+
+	stringify_1 = stringify;
+	return stringify_1;
+}
+
+var newMemoryId;
+var hasRequiredNewMemoryId;
+
+function requireNewMemoryId () {
+	if (hasRequiredNewMemoryId) return newMemoryId;
+	hasRequiredNewMemoryId = 1;
+	let nextId = 1;
+
+	newMemoryId = function newMemoryId() {
+		return `tmp${nextId++}`;
+	};
+	return newMemoryId;
+}
+
+var createPatch;
+var hasRequiredCreatePatch;
+
+function requireCreatePatch () {
+	if (hasRequiredCreatePatch) return createPatch;
+	hasRequiredCreatePatch = 1;
+	const jsonpatch = require$$0$2;
+	let dateToIsoString = requireDateToISOString();
+	let stringify = requireStringify();
+	let newMemoryId = requireNewMemoryId();
+
+	createPatch = function createPatch(original, dto, options) {
+		let subject = toCompareObject({ d: original }, options, true);
+		let clonedDto = toCompareObject({ d: dto }, options, true);
+		let keyPositionMap = toKeyPositionMap(dto);
+		let observer = jsonpatch.observe(subject);
+		subject.d = clonedDto.d;
+		let changes = jsonpatch.generate(observer);
+		let clonedOriginal = toCompareObject(original, options);
+		let {inserted, deleted, updated}  = splitChanges(changes);
+		updated.sort(comparePatch);
+		return [...inserted, ...updated, ...deleted];
+
+		function splitChanges(changes) {
+			let inserted = [];
+			let deleted = [];
+			let updated = [];
+			for (let change of changes) {
+				change.path = change.path.substring(2);
+				if (change.op === 'add' && change.path.split('/').length === 2) {
+					inserted.push(change);
+				}
+				else if (change.op === 'remove' && change.path.split('/').length === 2) {
+					addOldValue(change);
+					deleted.push(change);
+				} else {
+					addOldValue(change);
+					updated.push(change);
+				}
+			}
+			return { inserted, updated, deleted};
+		}
+
+		function addOldValue(change) {
+			if (change.op === 'remove' || change.op === 'replace') {
+				let splitPath = change.path.split('/');
+				splitPath.shift();
+				change.oldValue = splitPath.reduce(extract, clonedOriginal);
+			}
+			else
+				return change;
+
+			function extract(obj, element) {
+				return obj[element];
+			}
+
+			return change;
+		}
+
+		function toKeyPositionMap(rows) {
+			return rows.reduce((map, element, i) => {
+				if (options && options.keys && element === Object(element)) {
+					let key = [];
+					for (let i = 0; i < options.keys.length; i++) {
+						let keyName = options.keys[i].name;
+						key.push(negotiateTempKey(element[keyName]));
+					}
+					map[stringify(key)] = i;
+				}
+				else if ('id' in element)
+					map[stringify([element.id])] = i;
+				else
+					map[i] = i;
+				return map;
+			}, {});
+
+		}
+
+		function toCompareObject(object, options, isRoot) {
+			if (Array.isArray(object)) {
+				let copy = { __patchType: 'Array' };
+				for (let i = 0; i < object.length; i++) {
+					let element = toCompareObject(object[i], options);
+					if (options && options.keys && element === Object(element)) {
+						let key = [];
+						for (let i = 0; i < options.keys.length; i++) {
+							let keyName = options.keys[i].name;
+							key.push(negotiateTempKey(element[keyName]));
+						}
+						copy[stringify(key)] = element;
+					}
+					else if (element === Object(element) && 'id' in element)
+						copy[stringify([element.id])] = element;
+					else
+						copy[i] = element;
+				}
+				return copy;
+			}
+			else if (typeof object === 'bigint')
+				return object.toString();
+			else if (isValidDate(object))
+				return dateToIsoString(object);
+			else if (object === Object(object)) {
+				let copy = {};
+				for (let name in object) {
+					// Query projections (aggregates and ad-hoc relations) are intentionally
+					// outside the mapped metadata and must never become write patches.
+					if (!isRoot && options?.columns
+						&& !(name in options.columns)
+						&& !(name in (options.relations || {})))
+						continue;
+					copy[name] = toCompareObject(object[name], isRoot ? options : options && options.relations && options.relations[name]);
+				}
+				return copy;
+			}
+			return object;
+		}
+
+		function isValidDate(d) {
+			return d instanceof Date && !isNaN(d);
+		}
+
+		function negotiateTempKey(value) {
+			if (value === undefined)
+				return `~${newMemoryId()}`;
+			else
+				return value;
+		}
+
+		function comparePatch(a, b) {
+			const aPathArray = a.path.split('/');
+			const bPathArray = b.path.split('/');
+			return (aPathArray.length - bPathArray.length) || (keyPositionMap[aPathArray[1]] ?? Infinity - keyPositionMap[bPathArray[1]] ?? Infinity) || a.path.localeCompare(b.path);
+		}
+
+	};
+	return createPatch;
+}
+
 var parseOrderBy_1;
 var hasRequiredParseOrderBy;
 
@@ -1672,73 +1993,7 @@ function requireParseOrderBy () {
 	return parseOrderBy_1;
 }
 
-var adHocRelation;
-var hasRequiredAdHocRelation;
-
-function requireAdHocRelation () {
-	if (hasRequiredAdHocRelation) return adHocRelation;
-	hasRequiredAdHocRelation = 1;
-	const marker = '__rdbAdHocRelation';
-	const ownerScopeMarker = '__rdbAdHocOwnerScope';
-
-	function isAdHocRelation(value) {
-		return !!value && typeof value === 'object'
-			&& (value[marker] === 'many' || value[marker] === 'one')
-			&& typeof value.table === 'string';
-	}
-
-	function newAdHocRelation(kind, table, strategy) {
-		return {
-			[marker]: kind,
-			table,
-			strategy: strategy || {}
-		};
-	}
-
-	adHocRelation = {
-		marker,
-		ownerScopeMarker,
-		isAdHocRelation,
-		newAdHocRelation
-	};
-	return adHocRelation;
-}
-
 var require$$5 = /*@__PURE__*/getDefaultExportFromNamespaceIfPresent(_default);
-
-var tryGetSessionContext_1;
-var hasRequiredTryGetSessionContext;
-
-function requireTryGetSessionContext () {
-	if (hasRequiredTryGetSessionContext) return tryGetSessionContext_1;
-	hasRequiredTryGetSessionContext = 1;
-	function tryGetSessionContext(context) {
-		if (context)
-			return context.rdb;
-	}
-
-	tryGetSessionContext_1 = tryGetSessionContext;
-	return tryGetSessionContext_1;
-}
-
-var getSessionContext_1;
-var hasRequiredGetSessionContext;
-
-function requireGetSessionContext () {
-	if (hasRequiredGetSessionContext) return getSessionContext_1;
-	hasRequiredGetSessionContext = 1;
-	let tryGetSessionContext = requireTryGetSessionContext();
-
-	function getSessionContext(context) {
-		const rdb = tryGetSessionContext(context);
-		if (!rdb)
-			throw new Error('Rdb transaction is no longer available. Is promise chain broken ?');
-		return rdb;
-	}
-
-	getSessionContext_1 = getSessionContext;
-	return getSessionContext_1;
-}
 
 var getSessionSingleton;
 var hasRequiredGetSessionSingleton;
@@ -1756,6 +2011,59 @@ function requireGetSessionSingleton () {
 }
 
 var getManyDtoScoped = {exports: {}};
+
+var quote_1;
+var hasRequiredQuote$6;
+
+function requireQuote$6 () {
+	if (hasRequiredQuote$6) return quote_1;
+	hasRequiredQuote$6 = 1;
+	let tryGetSessionContext = requireTryGetSessionContext();
+
+	function quote(context, name) {
+		let rdb = tryGetSessionContext(context);
+		if (!rdb)
+			throw new Error('Rdb transaction is no longer available. Is promise chain broken ?');
+		let fn = rdb.quote || (() => `"${name}"`);
+		return fn(name);
+	}
+
+	quote_1 = quote;
+	return quote_1;
+}
+
+var readFilter_1;
+var hasRequiredReadFilter;
+
+function requireReadFilter () {
+	if (hasRequiredReadFilter) return readFilter_1;
+	hasRequiredReadFilter = 1;
+	const newParameterized = requireNewParameterized();
+	const quote = requireQuote$6();
+
+	// A server filter is compiled against the mapped table name. Keep that name
+	// inside its own SELECT when the same table appears under another SQL alias.
+	function readFilter(context, table, alias) {
+		const filter = context.httpReadFilters?.get(table);
+		if (!filter)
+			return;
+		if (alias === table._dbName)
+			return filter;
+		const name = quote(context, table._dbName);
+		const outer = quote(context, alias);
+		if (!table._primaryColumns.length)
+			throw Object.assign(new Error('Cannot scope a relation without a primary key.'), { status: 403 });
+		const keys = table._primaryColumns.map(col => {
+			const key = quote(context, col._dbName);
+			return name + '.' + key + '=' + outer + '.' + key;
+		});
+		return newParameterized('EXISTS (SELECT 1 FROM ' + name + ' ' + name + ' WHERE ' + keys.join(' AND ') + ' AND ')
+			.append(filter).append(')');
+	}
+
+	readFilter_1 = readFilter;
+	return readFilter_1;
+}
 
 var newShallowColumnSql;
 var hasRequiredNewShallowColumnSql;
@@ -1935,21 +2243,23 @@ var hasRequiredNewWhereSql;
 function requireNewWhereSql () {
 	if (hasRequiredNewWhereSql) return newWhereSql_1;
 	hasRequiredNewWhereSql = 1;
+	const readFilter = requireReadFilter();
 	var newDiscriminatorSql = requireNewDiscriminatorSql$1();
 	var newParameterized = requireNewParameterized();
 
 	function newWhereSql(context, table, filter, alias) {
 		var separator = ' where';
 		var result = newParameterized('');
-		var sql = filter.sql();
-		var discriminator = newDiscriminatorSql(context, table, alias);
-		if (sql) {
+		const visibility = readFilter(context, table, alias);
+		if (visibility)
+			filter = filter.sql() ? filter.prepend('(').append(') AND ').append(visibility) : visibility;
+		if (filter.sql()) {
 			result = filter.prepend(separator + ' ');
 			separator = ' AND';
 		}
+		const discriminator = newDiscriminatorSql(context, table, alias);
 		if (discriminator)
 			result = result.append(separator + discriminator);
-
 		return result;
 	}
 
@@ -2009,7 +2319,7 @@ function requireNewShallowJoinSqlCore () {
 		sql += newDiscriminatorSql(context, rightTable, rightAliasRaw);
 		var result = newParameterized(sql);
 		if (filter)
-			result = result.append(delimiter).append(filter);
+			result = result.append(delimiter + '(').append(filter).append(')');
 		return result;
 	}
 
@@ -2106,6 +2416,7 @@ var hasRequiredNewShallowJoinSql;
 function requireNewShallowJoinSql () {
 	if (hasRequiredNewShallowJoinSql) return newShallowJoinSql;
 	hasRequiredNewShallowJoinSql = 1;
+	const readFilter = requireReadFilter();
 	const newJoinCore = requireNewShallowJoinSqlCore();
 	const getSessionSingleton = requireGetSessionSingleton();
 	const lockSql = requireLockSql();
@@ -2115,7 +2426,9 @@ function requireNewShallowJoinSql () {
 		const tableHint = lockSql.tableHintSql(context, span);
 		const sql = ' JOIN ' + quote(rightTable._dbName) + ' ' + quote(rightAlias) + tableHint + ' ON (';
 		const joinCore = newJoinCore(context, rightTable, leftColumns, rightColumns, leftAlias, rightAlias, filter);
-		return joinCore.prepend(sql).append(')');
+		const visibility = readFilter(context, rightTable, rightAlias);
+		const join = joinCore.prepend(sql);
+		return (visibility ? join.append(' AND ').append(visibility) : join).append(')');
 	}
 
 	newShallowJoinSql = _new;
@@ -2228,9 +2541,10 @@ function requireNewJoinSql () {
 		for(let key in span.aggregates) {
 			const agg = span.aggregates[key];
 			for(let join of agg.joins) {
-				if (!set.has(join)) {
+				const key = typeof join === 'string' ? join : join.sql();
+				if (!set.has(key)) {
 					sql = sql.append(join);
-					set.add(join);
+					set.add(key);
 				}
 			}
 		}
@@ -3265,21 +3579,23 @@ function requireGetManyDto$1 () {
 				return;
 			}
 			const parametersPerRow = relation.joinRelation.columns.length;
+			const filterParameters = context.httpReadFilters?.get(relation.childTable)?.parameters.length || 0;
 			const maxRows = maxParameters
-				? Math.max(1, Math.floor((maxParameters - 1) / parametersPerRow))
+				? Math.max(1, Math.floor((maxParameters - 1 - filterParameters) / parametersPerRow))
 				: undefined;
 			const rowsMap = span._rowsMap;
 
 			const extractKey = createExtractKey(leg);
 			const extractFromMap = createExtractFromMap(rowsMap, table._primaryColumns);
 
-			if (span._ids.length === 0) {
+			const parentIds = span._ids.filter(id => id !== undefined);
+			if (parentIds.length === 0) {
 				return;
 			}
 
 			// If maxRows is defined, chunk the IDs before calling getManyDto
 			if (maxRows) {
-				const chunkedIds = chunk(span._ids, maxRows);
+				const chunkedIds = chunk(parentIds, maxRows);
 				for (const idsChunk of chunkedIds) {
 					const filter = createOneFilter(context, relation, idsChunk);
 					const p = getManyDto$1(
@@ -3294,7 +3610,7 @@ function requireGetManyDto$1 () {
 				}
 			} else {
 				// Otherwise, do the entire set in one go
-				const filter = createOneFilter(context, relation, span._ids);
+				const filter = createOneFilter(context, relation, parentIds);
 				const p = getManyDto$1(
 					context,
 					relation.childTable,
@@ -3350,7 +3666,8 @@ function requireGetManyDto$1 () {
 			if (scopeRows.length === 0)
 				return;
 
-			const fixedParameters = filter?.parameters?.length || 0;
+			const fixedParameters = (filter?.parameters?.length || 0)
+				+ (context.httpReadFilters?.get(childTable)?.parameters.length || 0);
 			const maxRows = maxParameters
 				? Math.max(1, Math.floor((maxParameters - fixedParameters) / columns.length))
 				: 200;
@@ -3536,6 +3853,7 @@ var hasRequiredGetManyDtoScoped;
 function requireGetManyDtoScoped () {
 	if (hasRequiredGetManyDtoScoped) return getManyDtoScoped.exports;
 	hasRequiredGetManyDtoScoped = 1;
+	const readFilter = requireReadFilter();
 	const newQuery = requireNewQuery$2();
 	const strategyToSpan = requireStrategyToSpan();
 	const executeQueries = requireExecuteQueries();
@@ -3633,6 +3951,9 @@ function requireGetManyDtoScoped () {
 					`${quote(alias)}.${quote(column._dbName)}=${quote(scopeAlias)}.${quote(scopeColumn.alias)}`
 				);
 			}
+			const visibility = readFilter(context, table, alias);
+			if (visibility)
+				result = result.append(' AND ').append(visibility);
 		}
 		return result;
 	}
@@ -4328,6 +4649,7 @@ var hasRequiredExecutePath;
 function requireExecutePath () {
 	if (hasRequiredExecutePath) return executePath;
 	hasRequiredExecutePath = 1;
+	const patchScope = requirePatchScope();
 	const createPatch = requireCreatePatch();
 	const emptyFilter = requireEmptyFilter();
 	const negotiateRawSqlFilter = requireNegotiateRawSqlFilter();
@@ -4408,12 +4730,14 @@ function requireExecutePath () {
 
 		return executePath(...rest);
 
-		async function executePath({ table, tables, tableConfigs, JSONFilter, baseFilter, customFilters = {}, request, response, readonly, disableBulkDeletes, isHttp, client, prepareAdHoc, sourceStrategy }) {
+		async function executePath({ table, tables, tableConfigs, JSONFilter, baseFilter, customFilters = {}, request, response, readonly, disableBulkDeletes, isHttp, client, preparePatch, sourceStrategy }) {
 			tables = tables || client?.tables || {};
 			let allowedOps = { ..._allowedOps, insert: !readonly, ...extractRelations(getMeta(table)) };
 			let ops = { ..._ops, ...getCustomFilterPaths(customFilters), getManyDto, getMany, aggregate, distinct, count, delete: _delete, cascadeDelete, update, replace };
-			if (prepareAdHoc)
-				return prepareAdHocPlan(sourceStrategy);
+			if (isHttp && !context.httpReadFilters)
+				await prepareReadFilters();
+			if (preparePatch)
+				return preparePatchPlan(sourceStrategy);
 
 			let res = await parseFilter(JSONFilter, table);
 			if (res === undefined)
@@ -4606,18 +4930,54 @@ function requireExecutePath () {
 				}
 			}
 
-			async function invokeBaseFilter() {
+			async function prepareReadFilters() {
+				const needed = new Set();
+				function visit(target) {
+					if (!target || needed.has(target))
+						return;
+					needed.add(target);
+					for (const rel of Object.values(target._relations || {}))
+						visit(rel.childTable);
+				}
+				function visitDescriptors(value) {
+					if (!value || typeof value !== 'object')
+						return;
+					if (isAdHocRelation(value))
+						visit(tables[value.table]);
+					Object.values(value).forEach(visitDescriptors);
+				}
+				const filters = new Map();
+				const configured = Object.entries(tables).filter(([name]) => tableConfigs?.[name]?.baseFilter);
+				if (configured.length) {
+					visit(table);
+					visitDescriptors(sourceStrategy || JSONFilter);
+					for (const [name, target] of configured) {
+						if (!needed.has(target))
+							continue;
+						if (filters.has(target))
+							throw Object.assign(new Error('Ambiguous base filter for mapped table'), { status: 403 });
+						const value = await invokeBaseFilter(tableConfigs[name].baseFilter, target);
+						const sql = value && negotiateRawSqlFilter(context, value, target, true);
+						filters.set(target, sql?.sql() ? sql.prepend('(').append(')') : undefined);
+					}
+				}
+				context.httpReadFilters = filters;
+			}
+
+			async function invokeBaseFilter(configured = baseFilter, target = table) {
+				if (context.httpReadFilters?.has(target))
+					return context.httpReadFilters.get(target);
 				let res;
-				if (typeof baseFilter === 'function') {
-					res = await baseFilter.apply(null, [bindDb(client), request, response]);
+				if (typeof configured === 'function') {
+					res = await configured.apply(null, [bindDb(client), request, response]);
 				}
 				else
-					res = baseFilter;
+					res = configured;
 				if (!res)
 					return;
 				const JSONFilter = JSON.parse(JSON.stringify(res));
 				//@ts-ignore
-				return executePath({ table, JSONFilter, request, response });
+				return executePath({ table: target, JSONFilter, request, response });
 			}
 
 			function getCustomFilterPaths(customFilters) {
@@ -4707,7 +5067,7 @@ function requireExecutePath () {
 			async function count(filter, strategy) {
 				validateStrategy(table, strategy, tables);
 				filter = negotiateFilter(filter);
-				const _baseFilter = await invokeBaseFilter();
+				const _baseFilter = !context.httpReadFilters?.has(table) && await invokeBaseFilter();
 				if (_baseFilter)
 					filter = filter.and(context, _baseFilter);
 				let args = [context, filter].concat(Array.prototype.slice.call(arguments).slice(1));
@@ -4716,13 +5076,28 @@ function requireExecutePath () {
 
 			async function getManyDto(filter, strategy) {
 				filter = negotiateFilter(filter);
-				const _baseFilter = await invokeBaseFilter();
+				const _baseFilter = !context.httpReadFilters?.has(table) && await invokeBaseFilter();
 				if (_baseFilter)
 					filter = filter.and(context, _baseFilter);
 
 				const adHocPlan = await prepareAdHocPlan(strategy);
 				const rows = await table.getManyDto(context, filter, adHocPlan.strategy);
 				return adHocPlan.materialize(rows);
+			}
+
+			function createPatchScope(strategy) {
+				return isHttp && patchScope(context, { table, tables, tableConfigs }, strategy, invokeAdHocBaseFilter);
+			}
+
+			async function preparePatchPlan(strategy) {
+				const scope = await createPatchScope(strategy);
+				return { scope, adHocPlan: await prepareAdHocPlan(strategy) };
+			}
+
+			async function applyGeneratedPatch(patch, strategy) {
+				const scope = await createPatchScope(strategy);
+				const adHocPlan = scope ? await prepareAdHocPlan(strategy) : undefined;
+				return table.patch(context, patch, { strategy, adHocPlan }, scope);
 			}
 
 			async function prepareAdHocPlan(strategy) {
@@ -4742,13 +5117,8 @@ function requireExecutePath () {
 
 			async function invokeAdHocBaseFilter(tableName, targetTable) {
 				const configured = tableConfigs?.[tableName]?.baseFilter;
-				const res = typeof configured === 'function'
-					? await configured.apply(null, [bindDb(client), request, response])
-					: configured;
-				if (!res)
-					return;
-				const json = JSON.parse(JSON.stringify(res));
-				return parseFilter(json, targetTable);
+				if (configured)
+					return invokeBaseFilter(configured, targetTable);
 			}
 
 			async function replace(subject, strategy = { insertAndForget: true }) {
@@ -4761,7 +5131,7 @@ function requireExecutePath () {
 				const originals = await executePath({ table, tables, tableConfigs, JSONFilter: JSONFilter2, baseFilter, customFilters, request, response, readonly, disableBulkDeletes, isHttp, client });
 				const meta = getMeta(table);
 				const patch = createPatch(originals, Array.isArray(subject) ? subject : [subject], meta);
-				const { changed } = await table.patch(context, patch, { strategy });
+				const { changed } = await applyGeneratedPatch(patch, strategy);
 				if (Array.isArray(subject))
 					return changed;
 				else
@@ -4786,7 +5156,7 @@ function requireExecutePath () {
 				}
 				const meta = getMeta(table);
 				const patch = createPatch(originals, rows, meta);
-				const { changed } = await table.patch(context, patch, { strategy });
+				const { changed } = await applyGeneratedPatch(patch, strategy);
 				return changed;
 			}
 
@@ -4851,7 +5221,7 @@ function requireExecutePath () {
 			async function aggregate(filter, strategy) {
 				validateAggregateStrategy(strategy);
 				filter = negotiateFilter(filter);
-				const _baseFilter = await invokeBaseFilter();
+				const _baseFilter = !context.httpReadFilters?.has(table) && await invokeBaseFilter();
 				if (_baseFilter)
 					filter = filter.and(context, _baseFilter);
 				let args = [context, filter].concat(Array.prototype.slice.call(arguments).slice(1));
@@ -4862,7 +5232,7 @@ function requireExecutePath () {
 			async function distinct(filter, strategy) {
 				validateAggregateStrategy(strategy);
 				filter = negotiateFilter(filter);
-				const _baseFilter = await invokeBaseFilter();
+				const _baseFilter = !context.httpReadFilters?.has(table) && await invokeBaseFilter();
 				if (_baseFilter)
 					filter = filter.and(context, _baseFilter);
 				let args = [context, filter].concat(Array.prototype.slice.call(arguments).slice(1));
@@ -4891,6 +5261,8 @@ function requireExecutePath () {
 			}
 
 			async function getMany(filter, strategy) {
+				if (isHttp && context.httpReadFilters?.size)
+					return getManyDto(filter, strategy);
 				validateStrategy(table, strategy, tables);
 				filter = negotiateFilter(filter);
 				const _baseFilter = await invokeBaseFilter();
@@ -5256,7 +5628,7 @@ function requireHostLocal () {
 			return getMeta(table);
 
 		}
-		async function patch(body, _req, _res) {
+		async function patch(body, request, response) {
 			if (!table) {
 				const error = new Error('Table is not exposed');
 				// @ts-ignore
@@ -5266,34 +5638,25 @@ function requireHostLocal () {
 			body = typeof body === 'string' ? JSON.parse(body) : body;
 			let result;
 
-			if (transaction)
-				await transaction(fn);
-			else {
-				if (typeof db === 'function') {
-					let dbPromise = db();
-					if (dbPromise.then)
-						db = await dbPromise;
-					else
-						db = dbPromise;
-				}
-				await db.transaction(fn);
-			}
+			await runTransaction(fn, request, response, false);
 			return result;
 
 			async function fn(context) {
+				if (isHttp)
+					context = Object.create(context);
 				setSessionSingleton(context, 'ignoreSerializable', true);
 				let patch = body.patch;
 				const options = isHttp
 					? httpPatchOptions(table, _options, body.options)
 					: { ..._options, ...body.options, isHttp };
-				const adHocPlan = await executePath(context, {
+				const { adHocPlan, scope } = await executePath(context, {
 					...(isHttp ? _options : options),
-					request: _req,
-					response: _res,
-					prepareAdHoc: true,
+					request,
+					response,
+					preparePatch: true,
 					sourceStrategy: options.strategy
 				});
-				result = await table.patch(context, patch, { ...options, adHocPlan });
+				result = await table.patch(context, patch, { ...options, adHocPlan }, scope);
 			}
 		}
 
@@ -5301,59 +5664,59 @@ function requireHostLocal () {
 			body = typeof body === 'string' ? JSON.parse(body) : body;
 			let result;
 
-			if (transaction)
-				await transaction(fn);
-			else {
-				if (typeof db === 'function') {
-					let dbPromise = db();
-					if (dbPromise.then)
-						db = await dbPromise;
-					else
-						db = dbPromise;
-				}
-				const beforeBegin = getTransactionHook('beforeBegin');
-				const afterBegin = getTransactionHook('afterBegin');
-				const beforeCommit = getTransactionHook('beforeCommit');
-				const afterCommit = getTransactionHook('afterCommit');
-				const afterRollback = getTransactionHook('afterRollback');
-				const hasTransactionHooks = !!(beforeBegin
-					|| afterBegin
-					|| beforeCommit
-					|| afterCommit
-					|| afterRollback);
-				if (!hasTransactionHooks && readonlyOps.includes(body.path) && !hasLockingStrategy(body))
-					await db.transaction({ readonly: true }, fn);
-				else {
-					await db.transaction(async (context) => {
-						const hookDb = typeof client === 'function'
-							? client({ transaction: (fn) => fn(context) })
-							: (client || db);
-						if (afterCommit)
-							setSessionSingleton(context, 'afterCommitHook', () =>
-								afterCommit(hookDb, request, response)
-							);
-						if (afterRollback)
-							setSessionSingleton(context, 'afterRollbackHook', (error) =>
-								afterRollback(hookDb, request, response, error)
-							);
-						if (beforeBegin)
-							await beforeBegin(hookDb, request, response);
-						if (afterBegin)
-							await afterBegin(hookDb, request, response);
-						await fn(context);
-						if (beforeCommit)
-							await beforeCommit(hookDb, request, response);
-					});
-				}
-
-			}
+			const readonly = readonlyOps.includes(body.path) && !hasLockingStrategy(body);
+			await runTransaction(fn, request, response, readonly);
 			return result;
 
 			async function fn(context) {
+				if (isHttp)
+					context = Object.create(context);
 				setSessionSingleton(context, 'ignoreSerializable', true);
 				const options = { ..._options, ...(isHttp ? undefined : body.options), JSONFilter: body, request, response, isHttp };
 				result = await executePath(context, options);
 			}
+		}
+
+		async function runTransaction(fn, request, response, readonly) {
+			if (transaction)
+				return transaction(fn);
+			if (typeof db === 'function') {
+				const connection = db();
+				db = connection.then ? await connection : connection;
+			}
+			const beforeBegin = getTransactionHook('beforeBegin');
+			const afterBegin = getTransactionHook('afterBegin');
+			const beforeCommit = getTransactionHook('beforeCommit');
+			const afterCommit = getTransactionHook('afterCommit');
+			const afterRollback = getTransactionHook('afterRollback');
+			const hasTransactionHooks = !!(beforeBegin
+				|| afterBegin
+				|| beforeCommit
+				|| afterCommit
+				|| afterRollback);
+			if (!hasTransactionHooks)
+				return readonly ? db.transaction({ readonly: true }, fn) : db.transaction(fn);
+
+			return db.transaction(async (context) => {
+				const hookDb = typeof client === 'function'
+					? client({ transaction: (fn) => fn(context) })
+					: (client || db);
+				if (afterCommit)
+					setSessionSingleton(context, 'afterCommitHook', () =>
+						afterCommit(hookDb, request, response)
+					);
+				if (afterRollback)
+					setSessionSingleton(context, 'afterRollbackHook', (error) =>
+						afterRollback(hookDb, request, response, error)
+					);
+				if (beforeBegin)
+					await beforeBegin(hookDb, request, response);
+				if (afterBegin)
+					await afterBegin(hookDb, request, response);
+				await fn(context);
+				if (beforeCommit)
+					await beforeCommit(hookDb, request, response);
+			});
 		}
 
 		function hasLockingStrategy(body) {
@@ -7485,26 +7848,6 @@ function requireEncodeFilterArg () {
 	return encodeFilterArg_1;
 }
 
-var quote_1;
-var hasRequiredQuote$6;
-
-function requireQuote$6 () {
-	if (hasRequiredQuote$6) return quote_1;
-	hasRequiredQuote$6 = 1;
-	let tryGetSessionContext = requireTryGetSessionContext();
-
-	function quote(context, name) {
-		let rdb = tryGetSessionContext(context);
-		if (!rdb)
-			throw new Error('Rdb transaction is no longer available. Is promise chain broken ?');
-		let fn = rdb.quote || (() => `"${name}"`);
-		return fn(name);
-	}
-
-	quote_1 = quote;
-	return quote_1;
-}
-
 var equal_1;
 var hasRequiredEqual;
 
@@ -7722,6 +8065,8 @@ var hasRequiredColumnAggregateGroup$1;
 function requireColumnAggregateGroup$1 () {
 	if (hasRequiredColumnAggregateGroup$1) return columnAggregateGroup$1;
 	hasRequiredColumnAggregateGroup$1 = 1;
+	const readFilter = requireReadFilter();
+	const newParameterized = requireNewParameterized();
 	var getSessionContext = requireGetSessionContext();
 	var newJoinCore = requireNewShallowJoinSqlCore();
 	const getSessionSingleton = requireGetSessionSingleton();
@@ -7735,8 +8080,11 @@ function requireColumnAggregateGroup$1 () {
 		const foreignKeys = getForeignKeys(table);
 		const select = ` LEFT JOIN (SELECT ${foreignKeys},${operator}(${alias}.${quote(column._dbName)}) as amount`;
 		const onClause = createOnClause(context, table, outerAlias);
-		const from = ` FROM ${quote(table._dbName)} ${alias} GROUP BY ${foreignKeys}) ${outerAliasQuoted} ON (${onClause})`;
-		const join = select + from;
+		const visibility = readFilter(context, table, 'x');
+		let join = newParameterized(select + ' FROM ' + quote(table._dbName) + ' ' + alias);
+		if (visibility)
+			join = join.append(' WHERE ').append(visibility);
+		join = join.append(` GROUP BY ${foreignKeys}) ${outerAliasQuoted} ON (${onClause})`);
 
 		return {
 			expression: (alias) => coalesce ? `COALESCE(${outerAliasQuoted}.amount, 0) as ${quote(alias)}` : `${outerAliasQuoted}.amount as ${alias}`,
@@ -12162,6 +12510,7 @@ var hasRequiredWhereSql;
 function requireWhereSql () {
 	if (hasRequiredWhereSql) return whereSql;
 	hasRequiredWhereSql = 1;
+	const readFilter = requireReadFilter();
 	var newShallowJoinSql = requireNewShallowJoinSqlCore();
 
 	function newWhereSql(context, relations, shallowFilter, depth = 0) {
@@ -12195,14 +12544,16 @@ function requireWhereSql () {
 			var table = relation.childTable;
 			var joinCore = newShallowJoinSql(context, table, leftColumns, rightColumns, alias, 'x' + (depth + 1));
 			if (shallowFilter && shallowFilter.sql()) {
-				sql = joinCore.prepend(' WHERE ').append(' AND ').append(shallowFilter);
+				sql = joinCore.prepend(' WHERE ').append(' AND (').append(shallowFilter).append(')');
 			}
 			else
 				sql = joinCore.prepend(' WHERE ');
 		}
 
 		relation.accept(c);
-		return sql;
+		const terminal = relations[relations.length - 1].childTable;
+		const visibility = readFilter(context, terminal, 'x' + relations.length);
+		return visibility ? sql.append(' AND ').append(visibility) : sql;
 	}
 
 	whereSql = newWhereSql;
@@ -12240,6 +12591,8 @@ var hasRequiredColumnAggregateGroup;
 function requireColumnAggregateGroup () {
 	if (hasRequiredColumnAggregateGroup) return columnAggregateGroup;
 	hasRequiredColumnAggregateGroup = 1;
+	const readFilter = requireReadFilter();
+	const newParameterized = requireNewParameterized();
 	var newJoin = requireJoinSql();
 	var getSessionContext = requireGetSessionContext();
 	var newJoinCore = requireNewShallowJoinSqlCore();
@@ -12253,10 +12606,16 @@ function requireColumnAggregateGroup () {
 		const alias = quote('x' + relations.length);
 		const foreignKeys = getForeignKeys(relations[0]);
 		const select = ` LEFT JOIN (SELECT ${foreignKeys},${operator}(${alias}.${quote(column._dbName)}) as amount`;
-		const innerJoin = relations.length > 1 ? newJoin(context, relations).sql() : '';
+		const innerJoin = relations.length > 1 ? newJoin(context, relations) : '';
 		const onClause = createOnClause(context, relations[0], outerAlias);
-		const from = ` FROM ${quote(relations.at(-1).childTable._dbName)} ${alias} ${innerJoin} GROUP BY ${foreignKeys}) ${outerAliasQuoted} ON (${onClause})`;
-		const join = select + from;
+		const target = relations.at(-1).childTable;
+		const visibility = readFilter(context, target, 'x' + relations.length);
+		let join = newParameterized(select + ' FROM ' + quote(target._dbName) + ' ' + alias + ' ').append(innerJoin);
+		if (visibility)
+			join = join.append(' WHERE ').append(visibility);
+		join = join.append(` GROUP BY ${foreignKeys}) ${outerAliasQuoted} ON (${onClause})`);
+		if (operator === 'count' && relations.some(rel => context.httpReadFilters?.get(rel.childTable)))
+			coalesce = true;
 
 		return {
 			expression: (alias) => coalesce ? `COALESCE(${outerAliasQuoted}.amount, 0) as ${quote(alias)}` : `${outerAliasQuoted}.amount as ${alias}`,
@@ -12326,11 +12685,11 @@ function requireJoinSqlArray () {
 
 		let c = {};
 		c.visitJoin = function(relation) {
-			sql = newShallowJoinSql(context, relation.childTable,relation.columns,relation.childTable._primaryColumns,leftAlias,rightAlias).prepend(' LEFT').sql();
+			sql = newShallowJoinSql(context, relation.childTable,relation.columns,relation.childTable._primaryColumns,leftAlias,rightAlias).prepend(' LEFT');
 		};
 
 		c.visitOne = function(relation) {
-			sql = newShallowJoinSql(context, relation.childTable,relation.parentTable._primaryColumns,relation.joinRelation.columns,leftAlias,rightAlias).prepend(' LEFT').sql();
+			sql = newShallowJoinSql(context, relation.childTable,relation.parentTable._primaryColumns,relation.joinRelation.columns,leftAlias,rightAlias).prepend(' LEFT');
 		};
 
 		c.visitMany = c.visitOne;
@@ -12384,6 +12743,8 @@ var hasRequiredChildColumn;
 function requireChildColumn () {
 	if (hasRequiredChildColumn) return childColumn_1;
 	hasRequiredChildColumn = 1;
+	const readFilter = requireReadFilter();
+	const newParameterized = requireNewParameterized();
 	var newJoin = requireJoinSql();
 	var getSessionContext = requireGetSessionContext();
 	var newJoinCore = requireNewShallowJoinSqlCore();
@@ -12399,10 +12760,14 @@ function requireChildColumn () {
 		const alias = 'x' + relations.length;
 		const foreignKeys = getForeignKeys(context, relations[0]);
 		const select = ` LEFT JOIN (SELECT ${foreignKeys},${alias}.${quote(column._dbName)} as prop`;
-		const innerJoin = relations.length > 1 ? newJoin(context, relations).sql() : '';
+		const innerJoin = relations.length > 1 ? newJoin(context, relations) : '';
 		const onClause = createOnClause(context, relations[0], outerAlias);
-		const from = ` FROM ${quote(relations.at(-1).childTable._dbName)} ${alias} ${innerJoin}) ${outerAliasQuoted} ON (${onClause})`;
-		const join = select  + from ;
+		const target = relations.at(-1).childTable;
+		const visibility = readFilter(context, target, alias);
+		let join = newParameterized(select + ' FROM ' + quote(target._dbName) + ' ' + alias + ' ').append(innerJoin);
+		if (visibility)
+			join = join.append(' WHERE ').append(visibility);
+		join = join.append(`) ${outerAliasQuoted} ON (${onClause})`);
 
 		return {
 			expression: (alias) => `${outerAliasQuoted}.prop ${quote(alias)}`,
@@ -13540,35 +13905,6 @@ function requireNewManyCache () {
 	return newManyCache_1;
 }
 
-var newForeignKeyFilter_1;
-var hasRequiredNewForeignKeyFilter;
-
-function requireNewForeignKeyFilter () {
-	if (hasRequiredNewForeignKeyFilter) return newForeignKeyFilter_1;
-	hasRequiredNewForeignKeyFilter = 1;
-	function newForeignKeyFilter(context, joinRelation, parentRow) {
-		var columns = joinRelation.columns;
-		var rightTable = joinRelation.childTable;
-
-		var filter = getNextFilterPart(0);
-
-		for (var i = 1; i < columns.length; i++) {
-
-			filter = filter.and(getNextFilterPart(i));
-		}
-
-		function getNextFilterPart(index) {
-			var column = columns[index];
-			var pk = rightTable._primaryColumns[index];
-			return column.eq(context, parentRow[pk.alias]);
-		}
-		return filter;
-	}
-
-	newForeignKeyFilter_1 = newForeignKeyFilter;
-	return newForeignKeyFilter_1;
-}
-
 var getRelatives_1;
 var hasRequiredGetRelatives;
 
@@ -13913,10 +14249,9 @@ function requireCount () {
 	function newQuery(context, table, filter, alias) {
 		filter = extractFilter(filter);
 		var name = quote(context, table._dbName);
-		alias = quote(context, alias);
 		var whereSql = newWhereSql(context, table, filter, alias);
 
-		return whereSql.prepend('select count(*) "_count" from ' + name + ' ' + alias);
+		return whereSql.prepend('select count(*) "_count" from ' + name + ' ' + quote(context, alias));
 
 
 	}
@@ -14668,17 +15003,20 @@ function requirePatchTable () {
 		return result;
 	}
 
-	async function patchTableCore(context, table, patches, { strategy = undefined, deduceStrategy = false, adHocPlan, ...options } = {}, dryrun) {
+	async function patchTableCore(context, table, patches, { strategy = undefined, deduceStrategy = false, adHocPlan, ...options } = {}, scope, dryrun) {
 		const engine = getSessionSingleton(context, 'engine');
 		options = cleanOptions(options);
 		const responseStrategy = JSON.parse(JSON.stringify(strategy || {}));
 		strategy = adHocPlan?.strategy || responseStrategy;
-		await lockTouchedRows();
+		if (!scope)
+			await lockTouchedRows();
 		let changed = new Set();
 		for (let i = 0; i < patches.length; i++) {
 			let patch = { path: undefined, value: undefined, op: undefined };
 			Object.assign(patch, patches[i]);
 			patch.path = patches[i].path.split('/').slice(1);
+			if (scope && (!patches[i].path.startsWith('/') || !patch.path[0] || !['add', 'replace', 'remove'].includes(patch.op)))
+				scope.deny();
 			let result;
 			if (patch.op === 'add' || patch.op === 'replace') {
 				result = await add({ path: patch.path, value: patch.value, op: patch.op, oldValue: patch.oldValue, strategy: deduceStrategy ? strategy : {}, options }, table);
@@ -14691,6 +15029,8 @@ function requirePatchTable () {
 			else if (result.updated)
 				changed.add(result.updated);
 		}
+		if (scope)
+			await scope.finish();
 		if (strategy['insertAndForget'])
 			return {
 				changed: [], strategy: stripLockingStrategy(strategy)
@@ -14699,8 +15039,12 @@ function requirePatchTable () {
 
 
 		async function toDtos(set) {
+			if (set.size === 0)
+				return [];
 			set = [...set];
-			const rows = await table.getManyDto(context, set, stripLockingStrategy(strategy));
+			const filter = scope ? await scope.scopedKeys(table, set) : set;
+			const projection = stripLockingStrategy(strategy);
+			const rows = await table.getManyDto(context, filter, projection);
 			return adHocPlan ? adHocPlan.materialize(rows) : rows;
 		}
 
@@ -14776,6 +15120,17 @@ function requirePatchTable () {
 		async function add({ path, value, op, oldValue, strategy, options }, table, row, parentRow, relation) {
 			let property = path[0];
 			path = path.slice(1);
+			if (scope) {
+				if (!path.length) {
+					if (op !== 'add')
+						scope.deny();
+					scope.validateInsert(table, value, options);
+				}
+				else {
+					await scope.existing(table, row ? table._primaryColumns.map(col => row[col.alias]) : toKey(property), parentRow, relation);
+					scope.validatePath(table, path, relation);
+				}
+			}
 			if (!row && path.length > 0) {
 				row = await getOrCreateRow({
 					table,
@@ -14783,6 +15138,8 @@ function requirePatchTable () {
 					property
 				});
 			}
+			if (scope && path.length)
+				scope.changed(table, row, parentRow, relation);
 
 			if (path.length === 0 && value === null) {
 				return remove({ path, op, oldValue, options }, table, row);
@@ -14816,6 +15173,8 @@ function requirePatchTable () {
 						let column = relation.joinRelation.columns[i];
 						let fkName = column.alias;
 						let parentPk = relation.joinRelation.childTable._primaryColumns[i].alias;
+						if (scope && value[fkName] != null && value[fkName] !== parentRow[parentPk])
+							scope.deny();
 						if (!value[fkName]) {
 							value[fkName] = parentRow[parentPk];
 						}
@@ -14823,6 +15182,8 @@ function requirePatchTable () {
 				}
 				let row = table.insertWithConcurrency.apply(null, [context, options, value]);
 				row = await row;
+				if (scope)
+					scope.changed(table, row, parentRow, relation);
 
 				for (let i = 0; i < childInserts.length; i++) {
 					await childInserts[i](row);
@@ -14854,6 +15215,8 @@ function requirePatchTable () {
 			else if (isOneRelation(property, table)) {
 				let relation = table[property]._relation;
 				let subRow = await row[property];
+				if (scope && !subRow)
+					scope.unavailable();
 				strategy[property] = strategy[property] || {};
 				options[property] = inferOptions(options, property);
 
@@ -14944,15 +15307,26 @@ function requirePatchTable () {
 			return dto;
 		}
 
-		async function remove({ path, op, oldValue, options }, table, row) {
+		async function remove({ path, op, oldValue, options }, table, row, parentRow, relation) {
 			let property = path[0];
 			path = path.slice(1);
+			if (scope) {
+				await scope.existing(table, row ? table._primaryColumns.map(col => row[col.alias]) : toKey(property), parentRow, relation);
+				if (path.length)
+					scope.validatePath(table, path, relation);
+				else
+					scope.validateDelete(table);
+			}
 			if (!row)
 				row = await getOrCreateRow({ table, strategy: {}, property });
+			if (scope && path.length)
+				scope.changed(table, row, parentRow, relation);
 			if (path.length === 0) {
 				await validateDeleteAllowed({ row, options, table });
 				applyDeleteConcurrencyState(row, oldValue, options, table);
 				await row.deleteCascade();
+				if (scope)
+					scope.deleted(row);
 			}
 			property = path[0];
 			if (isColumn(property, table)) {
@@ -15003,11 +15377,15 @@ function requirePatchTable () {
 			}
 			else if (isOneRelation(property, table)) {
 				let child = await row[property];
-				if (!child)
+				if (!child) {
+					if (scope)
+						scope.unavailable();
 					throw new Error(property + ' does not exist');
+				}
 				options[property] = inferOptions(options, property);
 
-				await remove({ path, op, oldValue, options: options[property] }, table[property], child);
+				const childRelation = table._relations[property];
+				await remove({ path, op, oldValue, options: options[property] }, childRelation.childTable, child, row, childRelation);
 				return { updated: row };
 			}
 			else if (isManyRelation(property, table)) {
@@ -15021,7 +15399,7 @@ function requirePatchTable () {
 					}
 				}
 				else {
-					await remove({ path: path.slice(1), op, oldValue, options: options[property] }, relation.childTable);
+					await remove({ path: path.slice(1), op, oldValue, options: options[property] }, relation.childTable, undefined, row, relation);
 				}
 				return { updated: row };
 			}
