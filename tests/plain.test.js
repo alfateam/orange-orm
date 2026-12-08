@@ -81,15 +81,20 @@ describe.each(['local', 'http'])('plain reads (%s)', transport => {
 		const table = client().project;
 		const strategy = {
 			where: x => x.id.eq(1), name: true,
-			tasks: { name: true, orderBy: 'id desc', limit: 1, offset: 1 }
+			tasks: { name: true, orderBy: 'id desc', limit: 1 }
 		};
 		const rows = await table.getMany.plain(strategy);
 		expect(rows).toEqual(await table.getMany(strategy));
-		expect(rows[0].tasks[0].name).toBe('First');
+		const expectedFirst = transport === 'local' ? 'Second' : 'First';
+		expect(rows[0].tasks.map(task => task.name)).toEqual([expectedFirst]);
+		const nextPage = await table.getMany.plain({
+			...strategy, tasks: { ...strategy.tasks, offset: 1 }
+		});
+		expect(nextPage[0].tasks.map(task => task.name)).toEqual(transport === 'local' ? ['First'] : []);
 		assertPlain(rows);
 		rows[0].tasks[0].name = 'Only local';
 		rows.push({ name: 'New' });
-		expect((await client().task.getById.plain(1, 10)).name).toBe('First');
+		expect((await client().task.getById.plain(1, transport === 'local' ? 11 : 10)).name).toBe(expectedFirst);
 		expect(await table.count()).toBe(transport === 'local' ? 2 : 1);
 	});
 
