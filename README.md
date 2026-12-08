@@ -1312,6 +1312,10 @@ __Interceptors and base filter__
 In the next setup, HTTP interceptors are employed on the client side to add an Authorization header of requests. Meanwhile, on the server side, an Express middleware (validateToken) is utilized to ensure the presence of the Authorization header, while a base filter is applied on the order table to filter incoming requests based on the customerId extracted from this header. This combined approach enhances security by ensuring that users can only access data relevant to their authorization level and that every request is accompanied by a token. In real-world applications, it's advisable to use a more comprehensive token system and expand error handling to manage a wider range of potential issues.  
 One notable side effect compared to the previous example, is that only the order table is exposed for interaction, while all other potential tables in the database remain shielded from direct client access (except for related tables). If you want to expose a table without a baseFilter, just set the tableName to an empty object.    
 
+In Express and Hono, `baseFilter` limits which rows a client can read or change. Each related table uses its own filter. If a row is missing or outside the filter, `saveChanges()` returns HTTP 404 and rolls back the whole save. New and updated rows must also match the filter. For a list such as “open orders,” use `where` if users should be able to close an order.
+
+On Cloudflare D1 and SAP ASE, HTTP PATCH writes (including `saveChanges()`) return HTTP 403 if the table or any table reachable through its mapped relations has a `baseFilter`. The D1 adapter cannot roll back the whole save if a filter check fails. The SAP ASE adapter cannot lock the row between checking the filter and writing the change. Without such a filter, PATCH works as usual.
+
 <sub>📄 server.ts</sub>
 
 ```ts

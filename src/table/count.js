@@ -20,10 +20,9 @@ async function count(context, table, filter) {
 function newQuery(context, table, filter, alias) {
 	filter = extractFilter(filter);
 	var name = quote(context, table._dbName);
-	alias = quote(context, alias);
 	var whereSql = newWhereSql(context, table, filter, alias);
 
-	return whereSql.prepend('select count(*) "_count" from ' + name + ' ' + alias);
+	return whereSql.prepend('select count(*) "_count" from ' + name + ' ' + quote(context, alias));
 
 
 }

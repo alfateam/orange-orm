@@ -1,3 +1,4 @@
+const readFilter = require('../readFilter');
 var newShallowJoinSql = require('../query/singleQuery/joinSql/newShallowJoinSqlCore');
 
 function newWhereSql(context, relations, shallowFilter, depth = 0) {
@@ -31,14 +32,16 @@ function newWhereSql(context, relations, shallowFilter, depth = 0) {
 		var table = relation.childTable;
 		var joinCore = newShallowJoinSql(context, table, leftColumns, rightColumns, alias, 'x' + (depth + 1));
 		if (shallowFilter && shallowFilter.sql()) {
-			sql = joinCore.prepend(' WHERE ').append(' AND ').append(shallowFilter);
+			sql = joinCore.prepend(' WHERE ').append(' AND (').append(shallowFilter).append(')');
 		}
 		else
 			sql = joinCore.prepend(' WHERE ');
 	}
 
 	relation.accept(c);
-	return sql;
+	const terminal = relations[relations.length - 1].childTable;
+	const visibility = readFilter(context, terminal, 'x' + relations.length);
+	return visibility ? sql.append(' AND ').append(visibility) : sql;
 }
 
 module.exports = newWhereSql;

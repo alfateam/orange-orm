@@ -16,17 +16,20 @@ async function patchTable() {
 	return result;
 }
 
-async function patchTableCore(context, table, patches, { strategy = undefined, deduceStrategy = false, adHocPlan, ...options } = {}, dryrun) {
+async function patchTableCore(context, table, patches, { strategy = undefined, deduceStrategy = false, adHocPlan, ...options } = {}, scope, dryrun) {
 	const engine = getSessionSingleton(context, 'engine');
 	options = cleanOptions(options);
 	const responseStrategy = JSON.parse(JSON.stringify(strategy || {}));
 	strategy = adHocPlan?.strategy || responseStrategy;
-	await lockTouchedRows();
+	if (!scope)
+		await lockTouchedRows();
 	let changed = new Set();
 	for (let i = 0; i < patches.length; i++) {
 		let patch = { path: undefined, value: undefined, op: undefined };
 		Object.assign(patch, patches[i]);
 		patch.path = patches[i].path.split('/').slice(1);
+		if (scope && (!patches[i].path.startsWith('/') || !patch.path[0] || !['add', 'replace', 'remove'].includes(patch.op)))
+			scope.deny();
 		let result;
 		if (patch.op === 'add' || patch.op === 'replace') {
 			result = await add({ path: patch.path, value: patch.value, op: patch.op, oldValue: patch.oldValue, strategy: deduceStrategy ? strategy : {}, options }, table);
@@ -39,6 +42,8 @@ async function patchTableCore(context, table, patches, { strategy = undefined, d
 		else if (result.updated)
 			changed.add(result.updated);
 	}
+	if (scope)
+		await scope.finish();
 	if (strategy['insertAndForget'])
 		return {
 			changed: [], strategy: stripLockingStrategy(strategy)
@@ -50,7 +55,9 @@ async function patchTableCore(context, table, patches, { strategy = undefined, d
 		if (set.size === 0)
 			return [];
 		set = [...set];
-		const rows = await table.getManyDto(context, set, stripLockingStrategy(strategy));
+		const filter = scope ? await scope.scopedKeys(table, set) : set;
+		const projection = stripLockingStrategy(strategy);
+		const rows = await table.getManyDto(context, filter, projection);
 		return adHocPlan ? adHocPlan.materialize(rows) : rows;
 	}
 
@@ -126,6 +133,17 @@ async function patchTableCore(context, table, patches, { strategy = undefined, d
 	async function add({ path, value, op, oldValue, strategy, options }, table, row, parentRow, relation) {
 		let property = path[0];
 		path = path.slice(1);
+		if (scope) {
+			if (!path.length) {
+				if (op !== 'add')
+					scope.deny();
+				scope.validateInsert(table, value, options);
+			}
+			else {
+				await scope.existing(table, row ? table._primaryColumns.map(col => row[col.alias]) : toKey(property), parentRow, relation);
+				scope.validatePath(table, path, relation);
+			}
+		}
 		if (!row && path.length > 0) {
 			row = await getOrCreateRow({
 				table,
@@ -133,6 +151,8 @@ async function patchTableCore(context, table, patches, { strategy = undefined, d
 				property
 			});
 		}
+		if (scope && path.length)
+			scope.changed(table, row, parentRow, relation);
 
 		if (path.length === 0 && value === null) {
 			return remove({ path, op, oldValue, options }, table, row);
@@ -166,6 +186,8 @@ async function patchTableCore(context, table, patches, { strategy = undefined, d
 					let column = relation.joinRelation.columns[i];
 					let fkName = column.alias;
 					let parentPk = relation.joinRelation.childTable._primaryColumns[i].alias;
+					if (scope && value[fkName] != null && value[fkName] !== parentRow[parentPk])
+						scope.deny();
 					if (!value[fkName]) {
 						value[fkName] = parentRow[parentPk];
 					}
@@ -173,6 +195,8 @@ async function patchTableCore(context, table, patches, { strategy = undefined, d
 			}
 			let row = table.insertWithConcurrency.apply(null, [context, options, value]);
 			row = await row;
+			if (scope)
+				scope.changed(table, row, parentRow, relation);
 
 			for (let i = 0; i < childInserts.length; i++) {
 				await childInserts[i](row);
@@ -204,6 +228,8 @@ async function patchTableCore(context, table, patches, { strategy = undefined, d
 		else if (isOneRelation(property, table)) {
 			let relation = table[property]._relation;
 			let subRow = await row[property];
+			if (scope && !subRow)
+				scope.unavailable();
 			strategy[property] = strategy[property] || {};
 			options[property] = inferOptions(options, property);
 
@@ -294,15 +320,26 @@ async function patchTableCore(context, table, patches, { strategy = undefined, d
 		return dto;
 	}
 
-	async function remove({ path, op, oldValue, options }, table, row) {
+	async function remove({ path, op, oldValue, options }, table, row, parentRow, relation) {
 		let property = path[0];
 		path = path.slice(1);
+		if (scope) {
+			await scope.existing(table, row ? table._primaryColumns.map(col => row[col.alias]) : toKey(property), parentRow, relation);
+			if (path.length)
+				scope.validatePath(table, path, relation);
+			else
+				scope.validateDelete(table);
+		}
 		if (!row)
 			row = await getOrCreateRow({ table, strategy: {}, property });
+		if (scope && path.length)
+			scope.changed(table, row, parentRow, relation);
 		if (path.length === 0) {
 			await validateDeleteAllowed({ row, options, table });
 			applyDeleteConcurrencyState(row, oldValue, options, table);
 			await row.deleteCascade();
+			if (scope)
+				scope.deleted(row);
 		}
 		property = path[0];
 		if (isColumn(property, table)) {
@@ -353,11 +390,15 @@ async function patchTableCore(context, table, patches, { strategy = undefined, d
 		}
 		else if (isOneRelation(property, table)) {
 			let child = await row[property];
-			if (!child)
+			if (!child) {
+				if (scope)
+					scope.unavailable();
 				throw new Error(property + ' does not exist');
+			}
 			options[property] = inferOptions(options, property);
 
-			await remove({ path, op, oldValue, options: options[property] }, table[property], child);
+			const childRelation = table._relations[property];
+			await remove({ path, op, oldValue, options: options[property] }, childRelation.childTable, child, row, childRelation);
 			return { updated: row };
 		}
 		else if (isManyRelation(property, table)) {
@@ -371,7 +412,7 @@ async function patchTableCore(context, table, patches, { strategy = undefined, d
 				}
 			}
 			else {
-				await remove({ path: path.slice(1), op, oldValue, options: options[property] }, relation.childTable);
+				await remove({ path: path.slice(1), op, oldValue, options: options[property] }, relation.childTable, undefined, row, relation);
 			}
 			return { updated: row };
 		}

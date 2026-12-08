@@ -10,20 +10,21 @@ function _new(context, table, filter, span, alias, subQueries, orderBy, limit, o
 		limit = limit + ' ';
 	const tableHint = lockSql.tableHintSql(context, span);
 
-	let join = '';
+	let join = newParameterized('');
 	const set = new Set();
 	for (let key in span.aggregates) {
 		const agg = span.aggregates[key];
 		for (let sql of agg.joins) {
-			if (!set.has(sql)) {
-				join = join + sql;
-				set.add(sql);
+			const key = typeof sql === 'string' ? sql : sql.sql();
+			if (!set.has(key)) {
+				join = join.append(sql);
+				set.add(key);
 			}
 		}
 	}
 
 
-	return newParameterized('select ' + limit + columnSql).append(subQueries).append(' from ' + `[${table._dbName}] [${alias}]` + tableHint + join).append(whereSql).append(orderBy + offset);
+	return newParameterized('select ' + limit + columnSql).append(subQueries).append(' from ' + `[${table._dbName}] [${alias}]` + tableHint).append(join).append(whereSql).append(orderBy + offset);
 }
 
 module.exports = _new;

@@ -24,7 +24,7 @@ function _new(context, rightTable, leftColumns, rightColumns, leftAlias, rightAl
 	sql += newDiscriminatorSql(context, rightTable, rightAliasRaw);
 	var result = newParameterized(sql);
 	if (filter)
-		result = result.append(delimiter).append(filter);
+		result = result.append(delimiter + '(').append(filter).append(')');
 	return result;
 }
 

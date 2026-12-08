@@ -1,3 +1,4 @@
+const readFilter = require('../table/readFilter');
 const newQuery = require('./newQuery');
 const strategyToSpan = require('../table/strategyToSpan');
 const executeQueries = require('../table/executeQueries');
@@ -95,6 +96,9 @@ function newScopeTableJoins(context, scopeTables, scopeColumns) {
 				`${quote(alias)}.${quote(column._dbName)}=${quote(scopeAlias)}.${quote(scopeColumn.alias)}`
 			);
 		}
+		const visibility = readFilter(context, table, alias);
+		if (visibility)
+			result = result.append(' AND ').append(visibility);
 	}
 	return result;
 }

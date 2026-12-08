@@ -1,3 +1,5 @@
+const readFilter = require('../readFilter');
+const newParameterized = require('../query/newParameterized');
 var newJoin = require('./joinSql');
 var getSessionContext = require('../getSessionContext');
 var newJoinCore = require('../query/singleQuery/joinSql/newShallowJoinSqlCore');
@@ -13,10 +15,14 @@ function childColumn(context, column, relations) {
 	const alias = 'x' + relations.length;
 	const foreignKeys = getForeignKeys(context, relations[0]);
 	const select = ` LEFT JOIN (SELECT ${foreignKeys},${alias}.${quote(column._dbName)} as prop`;
-	const innerJoin = relations.length > 1 ? newJoin(context, relations).sql() : '';
+	const innerJoin = relations.length > 1 ? newJoin(context, relations) : '';
 	const onClause = createOnClause(context, relations[0], outerAlias);
-	const from = ` FROM ${quote(relations.at(-1).childTable._dbName)} ${alias} ${innerJoin}) ${outerAliasQuoted} ON (${onClause})`;
-	const join = select  + from ;
+	const target = relations.at(-1).childTable;
+	const visibility = readFilter(context, target, alias);
+	let join = newParameterized(select + ' FROM ' + quote(target._dbName) + ' ' + alias + ' ').append(innerJoin);
+	if (visibility)
+		join = join.append(' WHERE ').append(visibility);
+	join = join.append(`) ${outerAliasQuoted} ON (${onClause})`);
 
 	return {
 		expression: (alias) => `${outerAliasQuoted}.prop ${quote(alias)}`,

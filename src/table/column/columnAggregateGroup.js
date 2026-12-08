@@ -1,3 +1,5 @@
+const readFilter = require('../readFilter');
+const newParameterized = require('../query/newParameterized');
 var getSessionContext = require('../getSessionContext');
 var newJoinCore = require('../query/singleQuery/joinSql/newShallowJoinSqlCore');
 const getSessionSingleton = require('../getSessionSingleton');
@@ -11,8 +13,11 @@ function columnAggregate(context, operator, column, table, coalesce = true) {
 	const foreignKeys = getForeignKeys(table);
 	const select = ` LEFT JOIN (SELECT ${foreignKeys},${operator}(${alias}.${quote(column._dbName)}) as amount`;
 	const onClause = createOnClause(context, table, outerAlias);
-	const from = ` FROM ${quote(table._dbName)} ${alias} GROUP BY ${foreignKeys}) ${outerAliasQuoted} ON (${onClause})`;
-	const join = select + from;
+	const visibility = readFilter(context, table, 'x');
+	let join = newParameterized(select + ' FROM ' + quote(table._dbName) + ' ' + alias);
+	if (visibility)
+		join = join.append(' WHERE ').append(visibility);
+	join = join.append(` GROUP BY ${foreignKeys}) ${outerAliasQuoted} ON (${onClause})`);
 
 	return {
 		expression: (alias) => coalesce ? `COALESCE(${outerAliasQuoted}.amount, 0) as ${quote(alias)}` : `${outerAliasQuoted}.amount as ${alias}`,

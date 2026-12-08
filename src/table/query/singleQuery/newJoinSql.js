@@ -28,9 +28,10 @@ function newJoinSql(context,span,alias = '') {
 	for(let key in span.aggregates) {
 		const agg = span.aggregates[key];
 		for(let join of agg.joins) {
-			if (!set.has(join)) {
+			const key = typeof join === 'string' ? join : join.sql();
+			if (!set.has(key)) {
 				sql = sql.append(join);
-				set.add(join);
+				set.add(key);
 			}
 		}
 	}

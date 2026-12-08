@@ -211,21 +211,23 @@ async function decodeManyRelations(context, strategy, span) {
 			return;
 		}
 		const parametersPerRow = relation.joinRelation.columns.length;
+		const filterParameters = context.httpReadFilters?.get(relation.childTable)?.parameters.length || 0;
 		const maxRows = maxParameters
-			? Math.max(1, Math.floor((maxParameters - 1) / parametersPerRow))
+			? Math.max(1, Math.floor((maxParameters - 1 - filterParameters) / parametersPerRow))
 			: undefined;
 		const rowsMap = span._rowsMap;
 
 		const extractKey = createExtractKey(leg);
 		const extractFromMap = createExtractFromMap(rowsMap, table._primaryColumns);
 
-		if (span._ids.length === 0) {
+		const parentIds = span._ids.filter(id => id !== undefined);
+		if (parentIds.length === 0) {
 			return;
 		}
 
 		// If maxRows is defined, chunk the IDs before calling getManyDto
 		if (maxRows) {
-			const chunkedIds = chunk(span._ids, maxRows);
+			const chunkedIds = chunk(parentIds, maxRows);
 			for (const idsChunk of chunkedIds) {
 				const filter = createOneFilter(context, relation, idsChunk);
 				const p = getManyDto(
@@ -240,7 +242,7 @@ async function decodeManyRelations(context, strategy, span) {
 			}
 		} else {
 			// Otherwise, do the entire set in one go
-			const filter = createOneFilter(context, relation, span._ids);
+			const filter = createOneFilter(context, relation, parentIds);
 			const p = getManyDto(
 				context,
 				relation.childTable,
@@ -296,7 +298,8 @@ async function decodeManyRelations(context, strategy, span) {
 		if (scopeRows.length === 0)
 			return;
 
-		const fixedParameters = filter?.parameters?.length || 0;
+		const fixedParameters = (filter?.parameters?.length || 0)
+			+ (context.httpReadFilters?.get(childTable)?.parameters.length || 0);
 		const maxRows = maxParameters
 			? Math.max(1, Math.floor((maxParameters - fixedParameters) / columns.length))
 			: 200;

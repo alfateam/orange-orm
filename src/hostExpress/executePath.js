@@ -1,3 +1,4 @@
+const patchScope = require('./patchScope');
 const createPatch = require('../client/createPatch');
 const emptyFilter = require('../emptyFilter');
 const negotiateRawSqlFilter = require('../table/column/negotiateRawSqlFilter');
@@ -78,12 +79,14 @@ function _executePath(context, ...rest) {
 
 	return executePath(...rest);
 
-	async function executePath({ table, tables, tableConfigs, JSONFilter, baseFilter, customFilters = {}, request, response, readonly, disableBulkDeletes, isHttp, client, prepareAdHoc, sourceStrategy }) {
+	async function executePath({ table, tables, tableConfigs, JSONFilter, baseFilter, customFilters = {}, request, response, readonly, disableBulkDeletes, isHttp, client, preparePatch, sourceStrategy }) {
 		tables = tables || client?.tables || {};
 		let allowedOps = { ..._allowedOps, insert: !readonly, ...extractRelations(getMeta(table)) };
 		let ops = { ..._ops, ...getCustomFilterPaths(customFilters), getManyDto, getMany, aggregate, distinct, count, delete: _delete, cascadeDelete, update, replace };
-		if (prepareAdHoc)
-			return prepareAdHocPlan(sourceStrategy);
+		if (isHttp && !context.httpReadFilters)
+			await prepareReadFilters();
+		if (preparePatch)
+			return preparePatchPlan(sourceStrategy);
 
 		let res = await parseFilter(JSONFilter, table);
 		if (res === undefined)
@@ -276,18 +279,54 @@ function _executePath(context, ...rest) {
 			}
 		}
 
-		async function invokeBaseFilter() {
+		async function prepareReadFilters() {
+			const needed = new Set();
+			function visit(target) {
+				if (!target || needed.has(target))
+					return;
+				needed.add(target);
+				for (const rel of Object.values(target._relations || {}))
+					visit(rel.childTable);
+			}
+			function visitDescriptors(value) {
+				if (!value || typeof value !== 'object')
+					return;
+				if (isAdHocRelation(value))
+					visit(tables[value.table]);
+				Object.values(value).forEach(visitDescriptors);
+			}
+			const filters = new Map();
+			const configured = Object.entries(tables).filter(([name]) => tableConfigs?.[name]?.baseFilter);
+			if (configured.length) {
+				visit(table);
+				visitDescriptors(sourceStrategy || JSONFilter);
+				for (const [name, target] of configured) {
+					if (!needed.has(target))
+						continue;
+					if (filters.has(target))
+						throw Object.assign(new Error('Ambiguous base filter for mapped table'), { status: 403 });
+					const value = await invokeBaseFilter(tableConfigs[name].baseFilter, target);
+					const sql = value && negotiateRawSqlFilter(context, value, target, true);
+					filters.set(target, sql?.sql() ? sql.prepend('(').append(')') : undefined);
+				}
+			}
+			context.httpReadFilters = filters;
+		}
+
+		async function invokeBaseFilter(configured = baseFilter, target = table) {
+			if (context.httpReadFilters?.has(target))
+				return context.httpReadFilters.get(target);
 			let res;
-			if (typeof baseFilter === 'function') {
-				res = await baseFilter.apply(null, [bindDb(client), request, response]);
+			if (typeof configured === 'function') {
+				res = await configured.apply(null, [bindDb(client), request, response]);
 			}
 			else
-				res = baseFilter;
+				res = configured;
 			if (!res)
 				return;
 			const JSONFilter = JSON.parse(JSON.stringify(res));
 			//@ts-ignore
-			return executePath({ table, JSONFilter, request, response });
+			return executePath({ table: target, JSONFilter, request, response });
 		}
 
 		function getCustomFilterPaths(customFilters) {
@@ -377,7 +416,7 @@ function _executePath(context, ...rest) {
 		async function count(filter, strategy) {
 			validateStrategy(table, strategy, tables);
 			filter = negotiateFilter(filter);
-			const _baseFilter = await invokeBaseFilter();
+			const _baseFilter = !context.httpReadFilters?.has(table) && await invokeBaseFilter();
 			if (_baseFilter)
 				filter = filter.and(context, _baseFilter);
 			let args = [context, filter].concat(Array.prototype.slice.call(arguments).slice(1));
@@ -386,13 +425,28 @@ function _executePath(context, ...rest) {
 
 		async function getManyDto(filter, strategy) {
 			filter = negotiateFilter(filter);
-			const _baseFilter = await invokeBaseFilter();
+			const _baseFilter = !context.httpReadFilters?.has(table) && await invokeBaseFilter();
 			if (_baseFilter)
 				filter = filter.and(context, _baseFilter);
 
 			const adHocPlan = await prepareAdHocPlan(strategy);
 			const rows = await table.getManyDto(context, filter, adHocPlan.strategy);
 			return adHocPlan.materialize(rows);
+		}
+
+		function createPatchScope(strategy) {
+			return isHttp && patchScope(context, { table, tables, tableConfigs }, strategy, invokeAdHocBaseFilter);
+		}
+
+		async function preparePatchPlan(strategy) {
+			const scope = await createPatchScope(strategy);
+			return { scope, adHocPlan: await prepareAdHocPlan(strategy) };
+		}
+
+		async function applyGeneratedPatch(patch, strategy) {
+			const scope = await createPatchScope(strategy);
+			const adHocPlan = scope ? await prepareAdHocPlan(strategy) : undefined;
+			return table.patch(context, patch, { strategy, adHocPlan }, scope);
 		}
 
 		async function prepareAdHocPlan(strategy) {
@@ -412,13 +466,8 @@ function _executePath(context, ...rest) {
 
 		async function invokeAdHocBaseFilter(tableName, targetTable) {
 			const configured = tableConfigs?.[tableName]?.baseFilter;
-			const res = typeof configured === 'function'
-				? await configured.apply(null, [bindDb(client), request, response])
-				: configured;
-			if (!res)
-				return;
-			const json = JSON.parse(JSON.stringify(res));
-			return parseFilter(json, targetTable);
+			if (configured)
+				return invokeBaseFilter(configured, targetTable);
 		}
 
 		async function replace(subject, strategy = { insertAndForget: true }) {
@@ -431,7 +480,7 @@ function _executePath(context, ...rest) {
 			const originals = await executePath({ table, tables, tableConfigs, JSONFilter: JSONFilter2, baseFilter, customFilters, request, response, readonly, disableBulkDeletes, isHttp, client });
 			const meta = getMeta(table);
 			const patch = createPatch(originals, Array.isArray(subject) ? subject : [subject], meta);
-			const { changed } = await table.patch(context, patch, { strategy });
+			const { changed } = await applyGeneratedPatch(patch, strategy);
 			if (Array.isArray(subject))
 				return changed;
 			else
@@ -456,7 +505,7 @@ function _executePath(context, ...rest) {
 			}
 			const meta = getMeta(table);
 			const patch = createPatch(originals, rows, meta);
-			const { changed } = await table.patch(context, patch, { strategy });
+			const { changed } = await applyGeneratedPatch(patch, strategy);
 			return changed;
 		}
 
@@ -521,7 +570,7 @@ function _executePath(context, ...rest) {
 		async function aggregate(filter, strategy) {
 			validateAggregateStrategy(strategy);
 			filter = negotiateFilter(filter);
-			const _baseFilter = await invokeBaseFilter();
+			const _baseFilter = !context.httpReadFilters?.has(table) && await invokeBaseFilter();
 			if (_baseFilter)
 				filter = filter.and(context, _baseFilter);
 			let args = [context, filter].concat(Array.prototype.slice.call(arguments).slice(1));
@@ -532,7 +581,7 @@ function _executePath(context, ...rest) {
 		async function distinct(filter, strategy) {
 			validateAggregateStrategy(strategy);
 			filter = negotiateFilter(filter);
-			const _baseFilter = await invokeBaseFilter();
+			const _baseFilter = !context.httpReadFilters?.has(table) && await invokeBaseFilter();
 			if (_baseFilter)
 				filter = filter.and(context, _baseFilter);
 			let args = [context, filter].concat(Array.prototype.slice.call(arguments).slice(1));
@@ -561,6 +610,8 @@ function _executePath(context, ...rest) {
 		}
 
 		async function getMany(filter, strategy) {
+			if (isHttp && context.httpReadFilters?.size)
+				return getManyDto(filter, strategy);
 			validateStrategy(table, strategy, tables);
 			filter = negotiateFilter(filter);
 			const _baseFilter = await invokeBaseFilter();

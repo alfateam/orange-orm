@@ -39,19 +39,21 @@ function hostLocal() {
 		return result;
 
 		async function fn(context) {
+			if (isHttp)
+				context = Object.create(context);
 			setSessionSingleton(context, 'ignoreSerializable', true);
 			let patch = body.patch;
 			const options = isHttp
 				? httpPatchOptions(table, _options, body.options)
 				: { ..._options, ...body.options, isHttp };
-			const adHocPlan = await executePath(context, {
+			const { adHocPlan, scope } = await executePath(context, {
 				...(isHttp ? _options : options),
 				request,
 				response,
-				prepareAdHoc: true,
+				preparePatch: true,
 				sourceStrategy: options.strategy
 			});
-			result = await table.patch(context, patch, { ...options, adHocPlan });
+			result = await table.patch(context, patch, { ...options, adHocPlan }, scope);
 		}
 	}
 
@@ -64,6 +66,8 @@ function hostLocal() {
 		return result;
 
 		async function fn(context) {
+			if (isHttp)
+				context = Object.create(context);
 			setSessionSingleton(context, 'ignoreSerializable', true);
 			const options = { ..._options, ...(isHttp ? undefined : body.options), JSONFilter: body, request, response, isHttp };
 			result = await executePath(context, options);
